@@ -24,6 +24,7 @@ class Scraper
     pull_request_number = ENV.fetch('GITHUB_REF', '').match(/refs\/pull\/(\d+)\//)&.captures&.first || 'unknown'
     started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     source_path = File.expand_path(__FILE__)
+    screen_state = nil
     download_link_xpath = '/html/body/center/div[2]/ul/li[6]/a'
     screen_state_script = <<~JAVASCRIPT
       return {
@@ -62,31 +63,13 @@ class Scraper
       stage, stage_line = 'login_page', __LINE__
       puts "stage=#{stage}"
       login_page_started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      login_page_attempt = 0
-      maximum_login_page_attempts = 2
-      begin
-        login_page_attempt += 1
-        puts "login_page_attempt=#{login_page_attempt}/#{maximum_login_page_attempts} result=started"
-        driver.get('https://www2.etc-meisai.jp/etc/R?funccode=1013000000&nextfunc=1013000000')
-        puts "login_page_attempt=#{login_page_attempt}/#{maximum_login_page_attempts} result=loaded"
-      rescue Selenium::WebDriver::Error::WebDriverError, Net::ReadTimeout, Net::OpenTimeout => navigation_error
-        is_connection_failure = navigation_error.is_a?(Selenium::WebDriver::Error::UnknownError) &&
-          navigation_error.message.match?(/\bnet::ERR_(?:CONNECTION_TIMED_OUT|TIMED_OUT|CONNECTION_RESET|CONNECTION_CLOSED)\b/)
-        should_retry = login_page_attempt < maximum_login_page_attempts &&
-          (navigation_error.is_a?(Selenium::WebDriver::Error::TimeoutError) || is_connection_failure)
-        warn "login_page_attempt=#{login_page_attempt}/#{maximum_login_page_attempts} result=failed exception=#{navigation_error.class} retry=#{should_retry}"
-        raise unless should_retry
-
-        # 一時的な通信障害の直後に同じ要求を送らないよう間隔を空ける。
-        sleep 5
-        retry
-      end
+      driver.get('https://www2.etc-meisai.jp/etc/R?funccode=1013000000&nextfunc=1013000000')
       wait.until do
         screen_state = driver.execute_script(screen_state_script, download_link_xpath)
         screen_state.fetch('service_page') && screen_state.fetch('login_ready')
       end
       login_page_elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - login_page_started_at
-      puts "login_page=ready retries=#{login_page_attempt - 1} elapsed_seconds=#{login_page_elapsed.round(2)}"
+      puts "login_page=ready elapsed_seconds=#{login_page_elapsed.round(2)}"
 
       stage, stage_line = 'login', __LINE__
       puts "stage=#{stage}"
