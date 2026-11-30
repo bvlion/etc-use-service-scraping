@@ -28,7 +28,7 @@ jobs:
         run: |
           for _ in {1..24}; do
             result=$(gh run view 46331218027 --json attempt,status --jq '"\(.attempt) \(.status)"')
-            if [[ "$result" == "5 completed" ]]; then exit 0; fi
+            if [[ "$result" == "6 completed" ]]; then exit 0; fi
             sleep 5
           done
           exit 1
