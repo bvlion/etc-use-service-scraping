@@ -1,48 +1,29 @@
 name: scraping
 
 on:
-  push:
-    branches:
-      - "main"
-  pull_request:
-  schedule:
-    - cron: '11 * * * *'
   workflow_dispatch:
 
 jobs:
-  exec-docker:
+  verify-retry-with-real-csv:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
-     
-      - name: setup env
+      - name: Set up environment
         env:
           ENV_BASE64: ${{ secrets.ENV_BASE64 }}
         run: |
           printf '%s' "$ENV_BASE64" | base64 -d > .env.local
-          echo "GITHUB_EVENT_NAME=${{ github.event_name }}" >> .env.local
-          echo "GITHUB_REF=${{ github.ref }}" >> .env.local
-
-      - name: run Docker
+          printf '\nGITHUB_EVENT_NAME=pull_request\nGITHUB_REF=refs/pull/25/merge\n' >> .env.local
+      - name: Verify recovery and real CSV
         working-directory: Intel
+        shell: bash
         run: |
           docker compose build --no-cache
-          docker compose run --rm -T ruby
- 
-      - name: Diff
-        id: diff
-        run: |
-          git add -N .
-          git diff --name-only --exit-code
-        continue-on-error: true
-
-      - name: Commit & Push
-        run: |
-          set -x
-          git config user.name github-actions[bot]
-          git config user.email github-actions[bot]@users.noreply.github.com
-          git add .
-          git commit --author='bvlion <bvltiggeari@ambitious-i.net>' -m 'Update before_hash'
-          git push
-        if: steps.diff.outcome == 'failure' && github.event_name != 'pull_request'
+          docker compose run --rm -T ruby bundle exec ruby -r /app/.github/verify-login-retry.rb scraper.rb | tee "$RUNNER_TEMP/retry-verification.log"
+          rg -q 'verification=injected_timeout' "$RUNNER_TEMP/retry-verification.log"
+          rg -q 'login_page=ready retries=1 ' "$RUNNER_TEMP/retry-verification.log"
+          rg -q 'csv=success' "$RUNNER_TEMP/retry-verification.log"
+          rg -q 'verification_slack_calls=1' "$RUNNER_TEMP/retry-verification.log"
