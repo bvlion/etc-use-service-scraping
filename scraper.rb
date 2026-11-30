@@ -15,8 +15,7 @@ class Scraper
     @options = Selenium::WebDriver::Chrome::Options.new.tap do |option|
       option.add_argument('--window-size=500,1200')
       option.add_argument('--headless')
-      option.add_argument("--no-sandbox") unless RUBY_PLATFORM.include?('darwin')
-      option.binary = ENV['SCRAPER_CHROME_BINARY'] if ENV.key?('SCRAPER_CHROME_BINARY')
+      option.add_argument("--no-sandbox")
     end
   end
 
@@ -44,9 +43,8 @@ class Scraper
     begin
       stage, stage_line = 'browser_start', __LINE__
       puts "stage=#{stage} ruby=#{RUBY_VERSION} selenium=#{Selenium::WebDriver::VERSION}"
-      download_parent_directory = ENV.fetch('SCRAPER_DOWNLOAD_DIRECTORY', '/app/downloads')
-      FileUtils.mkdir_p(download_parent_directory)
-      download_directory = Dir.mktmpdir('etc-', download_parent_directory)
+      FileUtils.mkdir_p('/app/downloads')
+      download_directory = Dir.mktmpdir('etc-', '/app/downloads')
       # M1 の Chromium は共有ディレクトリに別のユーザーで書き込む。
       File.chmod(0o733, download_directory) if ENV.fetch('M1_LOCAL', 'false') == 'true'
       options.add_preference(:download, {

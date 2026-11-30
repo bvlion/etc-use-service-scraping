@@ -11,48 +11,24 @@ on:
 
 jobs:
   exec-docker:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
      
-      - uses: ruby/setup-ruby@13841a643d859a0b8166ebb0211afbf488121be4 # v1
-        with:
-          ruby-version: '3.3.14'
-
-      - name: Install dependencies
-        env:
-          BUNDLE_FROZEN: 'true'
-        run: |
-          bundle install
-          compose_binary="$RUNNER_TEMP/docker-compose"
-          curl -fsSL -o "$compose_binary" "https://github.com/docker/compose/releases/download/v5.8.1/docker-compose-darwin-aarch64"
-          printf '%s  %s\n' '775ddf9cfad37b21a29dd83707481d3806c2a83ed2139bc5f19543857d341d81' "$compose_binary" | shasum -a 256 -c -
-          chmod +x "$compose_binary"
-
-      - name: Run scraper on macOS
-        shell: bash
+      - name: setup env
         env:
           ENV_BASE64: ${{ secrets.ENV_BASE64 }}
-          BUNDLE_FROZEN: 'true'
-          SCRAPER_DOWNLOAD_DIRECTORY: ${{ runner.temp }}
-          SCRAPER_CHROME_BINARY: /Applications/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing
-          SE_CHROMEDRIVER: /usr/local/bin/chromedriver
         run: |
-          umask 077
-          trap 'rm -f .env.local' EXIT
-          printf '%s' "$ENV_BASE64" | base64 -D > .env.local
-          unset ENV_BASE64
-          "$RUNNER_TEMP/docker-compose" -f Intel/docker-compose.yml config --format json 2>/dev/null |
-            bundle exec ruby -rjson -e '
-              configuration = STDIN.read
-              abort "Could not read the scraper environment" if configuration.empty?
-              settings = JSON.parse(configuration).fetch("services").fetch("ruby").fetch("environment")
-              settings = settings.slice(*%w[USER_ID PASSWORD SLACK_WEBHOOK_URL ERROR_CHANNEL ERROR_ICON_URL SUCCESS_CHANNEL SUCCESS_ICON_URL])
-              # Compose doubles dollar signs when rendering a configuration for reuse.
-              settings.transform_values! { |value| value&.gsub("$$", "$") }
-              exec(settings, RbConfig.ruby, "scraper.rb")
-            '
+          printf '%s' "$ENV_BASE64" | base64 -d > .env.local
+          echo "GITHUB_EVENT_NAME=${{ github.event_name }}" >> .env.local
+          echo "GITHUB_REF=${{ github.ref }}" >> .env.local
+
+      - name: run Docker
+        working-directory: Intel
+        run: |
+          docker compose build --no-cache
+          docker compose run --rm -T ruby
  
       - name: Diff
         id: diff
