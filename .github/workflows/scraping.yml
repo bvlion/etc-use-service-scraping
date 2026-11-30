@@ -9,6 +9,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v4
       - name: Set up environment
@@ -17,11 +18,24 @@ jobs:
         run: |
           printf '%s' "$ENV_BASE64" | base64 -d > .env.local
           printf '\nGITHUB_EVENT_NAME=pull_request\nGITHUB_REF=refs/pull/25/merge\n' >> .env.local
+      - name: Build Intel image
+        working-directory: Intel
+        run: docker compose build --no-cache
+      - name: Wait for regular validation to finish
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for _ in {1..24}; do
+            result=$(gh run view 46331218027 --json attempt,status --jq '"\(.attempt) \(.status)"')
+            if [[ "$result" == "3 completed" ]]; then exit 0; fi
+            sleep 5
+          done
+          exit 1
       - name: Verify recovery and real CSV
         working-directory: Intel
         shell: bash
         run: |
-          docker compose build --no-cache
           docker compose run --rm -T ruby bundle exec ruby -r /app/.github/verify-login-retry.rb scraper.rb | tee "$RUNNER_TEMP/retry-verification.log"
           rg -q 'verification=injected_timeout' "$RUNNER_TEMP/retry-verification.log"
           rg -q 'login_page=ready retries=1 ' "$RUNNER_TEMP/retry-verification.log"
