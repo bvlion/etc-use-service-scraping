@@ -91,6 +91,13 @@ try {
                 break;
             }
 
+            if ($status === 401) {
+                throw new UnexpectedValueException('サービスから認証を要求されました。HTTP 401');
+            }
+            if (in_array($status, [403, 429, 451], true)) {
+                throw new UnexpectedValueException('サービスがアクセスを拒否または制限しました。HTTP ' . $status);
+            }
+
             if ($redirects >= 2 || !in_array($status, [301, 302, 303], true)) {
                 throw new UnexpectedValueException('想定外のHTTPステータスを受信しました。HTTP ' . $status);
             }
@@ -133,10 +140,10 @@ try {
                 }
                 exit(0);
             }
+        }
 
-            if ($stage === 'csv_download') {
-                throw new UnexpectedValueException('CSVを示す応答ヘッダーを確認できませんでした。');
-            }
+        if ($stage === 'csv_download' && !preg_match('~^(?:text/html|application/xhtml\+xml)(?:;|$)~i', $contentType)) {
+            throw new UnexpectedValueException('CSVを示す応答ヘッダーを確認できませんでした。');
         }
 
         $encoding = mb_check_encoding($body, 'UTF-8') ? 'UTF-8' : 'CP932';
@@ -194,6 +201,27 @@ try {
         $submitter = null;
         $isGet = false;
 
+        foreach ($xpath->query('//title | //h1 | //h2 | //h3') as $heading) {
+            $label = trim(str_replace('　', ' ', $heading->textContent));
+            if (preg_match('/追加認証|二段階認証|二要素認証|本人確認|認証コード|ワンタイムパスワード|パスワード再設定のお願い/u', $label)) {
+                throw new UnexpectedValueException('追加認証またはパスワード再設定を求める画面を確認しました。');
+            }
+            if (preg_match('/アクセス(?:の拒否|拒否|制限|が拒否|が制限)|access denied/iu', $label)) {
+                throw new UnexpectedValueException('アクセスの拒否または制限を示す画面を確認しました。');
+            }
+        }
+
+        if ($stage !== 'login_page' && $xpath->query('//input[(@name="risLoginId" or @name="risPassword")
+            and not(translate(@type, "HIDDEN", "hidden")="hidden")]')->length > 0) {
+            $reason = $stage === 'login' ? 'ログインフォームが再表示され、認証を確認できませんでした。'
+                : 'CSV取得中にログインフォームへ戻りました。';
+            throw new UnexpectedValueException($reason);
+        }
+
+        if ($stage === 'csv_download') {
+            throw new UnexpectedValueException('CSVを示す応答ヘッダーを確認できませんでした。');
+        }
+
         if ($stage === 'login_page') {
             $loginForm = $xpath->query('//form[@name="frm"][.//input[@name="risLoginId" and not(@disabled)]
                 and .//input[@name="risPassword" and not(@disabled)]
@@ -209,10 +237,24 @@ try {
             }
             $form = $loginForm;
         } elseif ($stage === 'login') {
-            if ($xpath->query('//input[@name="risLoginId" or @name="risPassword"]')->length > 0
-                || !str_contains($body, 'nextfunc=1013500000')) {
-                throw new UnexpectedValueException('ログイン後の利用明細CSVへの導線を確認できませんでした。');
+            // 公式手順の利用明細画面と利用明細検索画面に共通する操作。
+            $logoutControl = $xpath->query('//*[self::a[@href or @onclick] or self::button[not(@disabled)]
+                or self::input[not(@disabled) and (@type="button" or @type="submit" or @type="image")]]
+                [normalize-space(.)="ログアウト" or normalize-space(@value)="ログアウト"
+                    or normalize-space(@title)="ログアウト" or normalize-space(@aria-label)="ログアウト"
+                    or normalize-space(@alt)="ログアウト" or .//img[normalize-space(@alt)="ログアウト"]]')->item(0);
+            if (!$logoutControl instanceof DOMElement) {
+                throw new UnexpectedValueException('ログイン後の画面を識別できず、認証を確認できませんでした。');
             }
+            fwrite(STDOUT, "login 認証済みの画面を確認しました。\n");
+
+            // Ruby版と同じ送信先を、認証後のフォームから開く。
+            $stage = 'csv_page';
+            $forms = $xpath->query('//form[@name="frm"]');
+            if ($forms->length !== 1) {
+                throw new UnexpectedValueException('利用明細CSVの画面へ進むフォームを一意に確認できませんでした。');
+            }
+            $form = $forms->item(0);
             $path = $exportPath;
         } else {
             $legacyLink = $xpath->query('/html/body/center/div[2]/ul/li[6]/a')->item(0);
@@ -320,6 +362,9 @@ try {
             }
 
             $name = $input->getAttribute('name');
+            if ($stage !== 'login_page' && in_array($name, ['risLoginId', 'risPassword'], true)) {
+                continue;
+            }
             $values = [$input->getAttribute('value')];
             if ($input->tagName === 'select') {
                 $options = $xpath->query('.//option[not(@disabled) and not(ancestor::optgroup[@disabled])]', $input);
