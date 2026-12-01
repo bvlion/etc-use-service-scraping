@@ -140,17 +140,48 @@ try {
         }
 
         $encoding = mb_check_encoding($body, 'UTF-8') ? 'UTF-8' : 'CP932';
-        if (preg_match('/charset\s*=\s*["\x27]?([\w-]+)/i', $contentType . ' ' . substr($body, 0, 4096), $charset)) {
-            $encoding = match (strtolower($charset[1])) {
+        $charsetParameter = '/(?:^|;)\s*charset\s*=\s*([^;]*)/i';
+        $charsetName = null;
+        if (preg_match($charsetParameter, $contentType, $charset)) {
+            $charsetName = $charset[1];
+        } elseif ($body !== '') {
+            $metadata = new DOMDocument();
+            if ($metadata->loadHTML(substr($body, 0, 4096), LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING)) {
+                foreach ($metadata->getElementsByTagName('meta') as $meta) {
+                    if ($meta->hasAttribute('charset')) {
+                        $charsetName = $meta->getAttribute('charset');
+                        break;
+                    }
+                    if (strcasecmp($meta->getAttribute('http-equiv'), 'content-type') === 0
+                        && preg_match($charsetParameter, $meta->getAttribute('content'), $charset)) {
+                        $charsetName = $charset[1];
+                        break;
+                    }
+                }
+            }
+        }
+
+        if ($charsetName !== null) {
+            $charsetName = trim($charsetName);
+            if (preg_match('/\A(["\x27])(.*)\1\z/s', $charsetName, $quotedCharset)) {
+                $charsetName = trim($quotedCharset[2]);
+            }
+            if (!preg_match('/\A[A-Za-z0-9][A-Za-z0-9._-]{0,39}\z/', $charsetName)) {
+                throw new UnexpectedValueException('画面の文字コード指定が不正です。');
+            }
+
+            $encoding = match (strtolower($charsetName)) {
                 'shift_jis', 'shift-jis', 'sjis', 'windows-31j', 'cp932' => 'CP932',
                 'utf-8', 'utf8' => 'UTF-8',
-                'euc-jp', 'euc_jp' => 'EUC-JP',
-                default => throw new UnexpectedValueException('画面の文字コードを確認できませんでした。'),
+                'euc-jp', 'euc_jp', 'x-euc-jp' => 'EUC-JP',
+                default => throw new UnexpectedValueException('画面の文字コードを確認できませんでした（指定名 ' . $charsetName . '）。'),
             };
         }
+        // DOMDocument が変換前の meta の文字コードで本文を再解釈しないようにする。
         $document = new DOMDocument();
         if ($body === '' || !$document->loadHTML(
-            '<?xml encoding="UTF-8">' . mb_convert_encoding($body, 'UTF-8', $encoding),
+            '<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">'
+                . mb_convert_encoding($body, 'UTF-8', $encoding),
             LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING
         )) {
             throw new UnexpectedValueException('画面のHTMLを読み取れませんでした。');
