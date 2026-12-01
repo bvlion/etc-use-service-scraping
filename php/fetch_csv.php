@@ -10,10 +10,29 @@ if (PHP_SAPI !== 'cli') {
 ini_set('display_errors', '0');
 ini_set('log_errors', '0');
 
-if (PHP_VERSION_ID < 80200 || !extension_loaded('curl') || !extension_loaded('dom')) {
-    fwrite(STDERR, "PHP 8.2以上のCLIとcurl・dom拡張が必要です。\n");
+if (PHP_VERSION_ID < 80200 || !extension_loaded('curl') || !extension_loaded('dom') || !extension_loaded('mbstring')) {
+    fwrite(STDERR, "PHP 8.2以上のCLIとcurl・dom・mbstring拡張が必要です。\n");
     exit(1);
 }
+
+$outputDirectory = null;
+if ($argc > 2) {
+    fwrite(STDERR, "保存先ディレクトリは1つ指定してください。\n");
+    exit(1);
+}
+if (isset($argv[1])) {
+    $outputDirectory = realpath($argv[1]);
+    $repository = dirname(__DIR__);
+    $isInRepository = (is_dir($repository . '/.git') || is_file($repository . '/.git'))
+        && ($outputDirectory === $repository || str_starts_with((string) $outputDirectory, $repository . '/'));
+    if ($outputDirectory === false || !is_dir($outputDirectory) || !is_writable($outputDirectory)
+        || ((int) fileperms($outputDirectory) & 0077) !== 0 || $isInRepository
+        || preg_match('~(^|/)public_html(/|$)~i', $outputDirectory)) {
+        fwrite(STDERR, "公開ディレクトリとリポジトリの外に、権限700の保存先を用意してください。\n");
+        exit(1);
+    }
+}
+umask(0077);
 
 $userId = getenv('USER_ID');
 $password = getenv('PASSWORD');
@@ -83,29 +102,66 @@ try {
 
         $headerSize = curl_getinfo($connection, CURLINFO_HEADER_SIZE);
         $body = substr($response, $headerSize);
-        if ($stage === 'csv_download') {
-            $contentType = (string) curl_getinfo($connection, CURLINFO_CONTENT_TYPE);
+        $contentType = (string) curl_getinfo($connection, CURLINFO_CONTENT_TYPE);
+        if ($stage === 'csv_page' || $stage === 'csv_download') {
             $headers = substr($response, 0, $headerSize);
-            $isCsv = preg_match('/^text\/csv(?:;|$)/i', $contentType)
+            $isCsv = preg_match('/^(?:text|application)\/csv(?:;|$)/i', $contentType)
                 || preg_match('/^Content-Disposition:[^\r\n]*\.csv(?:["\x27;\s]|$)/im', $headers);
-            $headerLine = strtok($body, "\r\n");
-            if (!$isCsv || $headerLine === false || preg_match('/^\s*</', $headerLine)
-                || count(str_getcsv($headerLine, ',', '"', '')) < 9) {
-                throw new UnexpectedValueException('利用明細CSVの形式を確認できませんでした。');
+            if ($isCsv) {
+                $headerLine = strtok($body, "\r\n");
+                if ($headerLine === false || preg_match('/^\s*</', $headerLine)
+                    || count(str_getcsv($headerLine, ',', '"', '')) < 9) {
+                    throw new UnexpectedValueException('利用明細CSVの形式を確認できませんでした。');
+                }
+
+                if ($outputDirectory !== null) {
+                    $fileName = 'etc-' . gmdate('Ymd-His') . '-' . bin2hex(random_bytes(8)) . '.csv';
+                    $outputPath = $outputDirectory . '/' . $fileName;
+                    $output = @fopen($outputPath, 'xb');
+                    if ($output === false) {
+                        throw new UnexpectedValueException('CSVファイルを作成できませんでした。');
+                    }
+                    $written = @fwrite($output, $body);
+                    $isClosed = @fclose($output);
+                    if ($written !== strlen($body) || !$isClosed) {
+                        @unlink($outputPath);
+                        throw new UnexpectedValueException('CSVファイルを最後まで保存できませんでした。');
+                    }
+                    fwrite(STDOUT, "利用明細CSVを保存しました。 " . $fileName . "\n");
+                } else {
+                    fwrite(STDOUT, "利用明細CSVの取得を確認しました。\n");
+                }
+                exit(0);
             }
 
-            fwrite(STDOUT, "利用明細CSVの取得を確認しました。\n");
-            exit(0);
+            if ($stage === 'csv_download') {
+                throw new UnexpectedValueException('CSVを示す応答ヘッダーを確認できませんでした。');
+            }
         }
 
+        $encoding = mb_check_encoding($body, 'UTF-8') ? 'UTF-8' : 'CP932';
+        if (preg_match('/charset\s*=\s*["\x27]?([\w-]+)/i', $contentType . ' ' . substr($body, 0, 4096), $charset)) {
+            $encoding = match (strtolower($charset[1])) {
+                'shift_jis', 'shift-jis', 'sjis', 'windows-31j', 'cp932' => 'CP932',
+                'utf-8', 'utf8' => 'UTF-8',
+                'euc-jp', 'euc_jp' => 'EUC-JP',
+                default => throw new UnexpectedValueException('画面の文字コードを確認できませんでした。'),
+            };
+        }
         $document = new DOMDocument();
-        if ($body === '' || !$document->loadHTML($body, LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING)) {
+        if ($body === '' || !$document->loadHTML(
+            '<?xml encoding="UTF-8">' . mb_convert_encoding($body, 'UTF-8', $encoding),
+            LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING
+        )) {
             throw new UnexpectedValueException('画面のHTMLを読み取れませんでした。');
         }
         $xpath = new DOMXPath($document);
         $referer = $url;
         $formName = 'frm';
         $path = $loginPath;
+        $form = null;
+        $submitter = null;
+        $isGet = false;
 
         if ($stage === 'login_page') {
             $loginForm = $xpath->query('//form[@name="frm"][.//input[@name="risLoginId" and not(@disabled)]
@@ -120,6 +176,7 @@ try {
             if (!$loginButton || trim($loginButton->getAttribute('onclick')) !== $loginAction || $hasExtraControls) {
                 throw new UnexpectedValueException('通常のログインフォームを確認できませんでした。');
             }
+            $form = $loginForm;
         } elseif ($stage === 'login') {
             if ($xpath->query('//input[@name="risLoginId" or @name="risPassword"]')->length > 0
                 || !str_contains($body, 'nextfunc=1013500000')) {
@@ -127,33 +184,104 @@ try {
             }
             $path = $exportPath;
         } else {
-            $link = $xpath->query('/html/body/center/div[2]/ul/li[6]/a')->item(0);
-            if (!$link instanceof DOMElement) {
-                throw new UnexpectedValueException('Ruby版と同じCSVリンクを確認できませんでした。');
+            $legacyLink = $xpath->query('/html/body/center/div[2]/ul/li[6]/a')->item(0);
+            $controls = [];
+            foreach ($xpath->query('//a[@href or @onclick] | //button[not(@disabled)]
+                | //input[not(@disabled) and (@type="button" or @type="submit")]') as $control) {
+                $file = (string) parse_url($control->getAttribute('href'), PHP_URL_PATH);
+                if (preg_match('/\.csv$/i', $file) || preg_match('/\.csv$/i', $control->getAttribute('download'))) {
+                    $controls[] = $control;
+                    continue;
+                }
+
+                $labels = [$control->textContent, $control->getAttribute('value'),
+                    $control->getAttribute('title'), $control->getAttribute('aria-label')];
+                foreach ($xpath->query('.//img[@alt]', $control) as $image) {
+                    $labels[] = $image->getAttribute('alt');
+                }
+                foreach ($labels as $label) {
+                    $label = trim(strtr($label, ['Ｃ' => 'C', 'Ｓ' => 'S', 'Ｖ' => 'V', '　' => ' ']));
+                    if (preg_match('/^(?:利用)?明細\s*CSV|^CSV(?:\s*(?:出力|ダウンロード))?$/iu', $label)) {
+                        $controls[] = $control;
+                        break;
+                    }
+                }
             }
 
-            $path = trim($link->getAttribute('href'));
-            $handler = trim($link->getAttribute('onclick'));
-            if ($handler === '' && !str_starts_with($path, 'javascript:')) {
-                $url = str_starts_with($path, '/') && !str_starts_with($path, '//') ? $origin . $path : $path;
-                $postFields = null;
-                continue;
+            if (count($controls) > 1) {
+                throw new UnexpectedValueException('CSV出力の操作が複数あり、送信先を特定できませんでした。');
+            }
+            $control = $controls[0] ?? $legacyLink;
+            if (!$control instanceof DOMElement) {
+                throw new UnexpectedValueException('CSV出力の表示やリンクを確認できませんでした。');
             }
 
-            $action = $handler !== '' ? $handler : substr($path, strlen('javascript:'));
-            if (!preg_match("~^(?:return\s+)?submit(?:Open)?Page\\(\s*'([A-Za-z0-9_]+)'\s*,\s*'([^']+)'(?:\s*,\s*'[^']*')?\s*\\)\s*;?(?:\s*return false\s*;?)?$~", $action, $matches)) {
-                throw new UnexpectedValueException('CSVリンクの送信形式を確認できませんでした。');
+            $path = trim($control->getAttribute('href'));
+            $action = trim($control->getAttribute('onclick'));
+            if ($action === '' && str_starts_with($path, 'javascript:')) {
+                $action = substr($path, strlen('javascript:'));
             }
-            [, $formName, $path] = $matches;
+            if ($action !== '') {
+                if (preg_match("~^(?:return\s+)?submit(?:Open)?Page\\(\s*'([A-Za-z0-9_]+)'\s*,\s*'([^']+)'(?:\s*,\s*'[^']*')?\s*\\)\s*;?(?:\s*return false\s*;?)?$~", $action, $matches)) {
+                    [, $formName, $path] = $matches;
+                } elseif (preg_match("~^(?:return\s+)?goPage\\(\s*'([^']+)'\s*\\)\s*;?(?:\s*return false\s*;?)?$~", $action, $matches)) {
+                    $path = $matches[1];
+                    $isGet = true;
+                } else {
+                    throw new UnexpectedValueException('CSV出力の送信形式を確認できませんでした。');
+                }
+            } elseif ($control->tagName === 'a') {
+                $isGet = true;
+            } else {
+                if (strtolower($control->getAttribute('type')) === 'button') {
+                    throw new UnexpectedValueException('CSVボタンの送信形式を確認できませんでした。');
+                }
+
+                $formId = $control->getAttribute('form');
+                $form = $formId === '' ? $xpath->query('ancestor::form[1]', $control)->item(0)
+                    : $document->getElementById($formId);
+                if (!$form instanceof DOMElement || $form->tagName !== 'form') {
+                    throw new UnexpectedValueException('CSVを送信するフォームを確認できませんでした。');
+                }
+                $path = $control->hasAttribute('formaction') ? $control->getAttribute('formaction')
+                    : $form->getAttribute('action');
+                $path = trim($path) !== '' ? trim($path) : $url;
+                $method = $control->getAttribute('formmethod') ?: $form->getAttribute('method');
+                $isGet = $method === '' || strcasecmp($method, 'get') === 0;
+                if (!$isGet && strcasecmp($method, 'post') !== 0) {
+                    throw new UnexpectedValueException('CSVフォームの送信方法を確認できませんでした。');
+                }
+                $submitter = $control;
+            }
         }
 
-        $form = $xpath->query('//form[@name="' . $formName . '"]')->item(0);
-        if (!$form || !str_starts_with($path, '/') || str_starts_with($path, '//')) {
+        if ($path === '' || $path[0] === '#' || str_starts_with($path, '//') || preg_match('/[[:cntrl:]\\\\]/', $path)) {
+            throw new UnexpectedValueException('公式サイト内の送信先を確認できませんでした。');
+        }
+        if (str_starts_with($path, '/')) {
+            $url = $origin . $path;
+        } elseif (preg_match('~^[a-z][a-z0-9+.-]*:~i', $path)) {
+            $url = $path;
+        } else {
+            $currentPath = (string) parse_url($url, PHP_URL_PATH);
+            $url = $origin . (str_starts_with($path, '?') ? $currentPath : rtrim(dirname($currentPath), '/') . '/') . $path;
+        }
+
+        $postFields = null;
+        if ($isGet && $form === null) {
+            continue;
+        }
+
+        $form ??= $xpath->query('//form[@name="' . $formName . '"]')->item(0);
+        if (!$form instanceof DOMElement) {
             throw new UnexpectedValueException('公式サイト内の送信フォームを確認できませんでした。');
         }
 
         $fields = [];
-        foreach ($xpath->query('.//input[@name and not(@disabled)]', $form) as $input) {
+        foreach ($xpath->query('.//*[self::input or self::select or self::textarea][@name and not(@disabled)]', $form) as $input) {
+            if ($input->hasAttribute('form') && $input->getAttribute('form') !== $form->getAttribute('id')) {
+                continue;
+            }
             $type = strtolower($input->getAttribute('type'));
             if (in_array($type, ['button', 'submit', 'reset', 'image', 'file'], true)
                 || (in_array($type, ['checkbox', 'radio'], true) && !$input->hasAttribute('checked'))) {
@@ -161,19 +289,48 @@ try {
             }
 
             $name = $input->getAttribute('name');
-            $value = $input->getAttribute('value');
-            if ($stage === 'login_page') {
-                $value = match ($name) {
-                    'risLoginId' => $userId,
-                    'risPassword' => $password,
-                    default => $value,
+            $values = [$input->getAttribute('value')];
+            if ($input->tagName === 'select') {
+                $options = $xpath->query('.//option[not(@disabled) and not(ancestor::optgroup[@disabled])]', $input);
+                $selected = [];
+                foreach ($options as $option) {
+                    if ($option->hasAttribute('selected')) {
+                        $selected[] = $option;
+                    }
+                }
+                if (!$input->hasAttribute('multiple')) {
+                    $selected = array_slice($selected, -1) ?: ($options->length ? [$options->item(0)] : []);
+                }
+                $values = [];
+                foreach ($selected as $option) {
+                    $values[] = $option->hasAttribute('value') ? $option->getAttribute('value') : trim($option->textContent);
+                }
+            } elseif ($input->tagName === 'textarea') {
+                $values = [$input->textContent];
+            } elseif (in_array($type, ['checkbox', 'radio'], true) && !$input->hasAttribute('value')) {
+                $values = ['on'];
+            } elseif ($stage === 'login_page') {
+                $values = match ($name) {
+                    'risLoginId' => [$userId],
+                    'risPassword' => [$password],
+                    default => $values,
                 };
             }
-            $fields[] = urlencode($name) . '=' . urlencode($value);
+            foreach ($values as $value) {
+                $fields[] = urlencode(mb_convert_encoding($name, $encoding, 'UTF-8')) . '='
+                    . urlencode(mb_convert_encoding($value, $encoding, 'UTF-8'));
+            }
+        }
+        if ($submitter && $submitter->getAttribute('name') !== '') {
+            $fields[] = urlencode(mb_convert_encoding($submitter->getAttribute('name'), $encoding, 'UTF-8')) . '='
+                . urlencode(mb_convert_encoding($submitter->getAttribute('value'), $encoding, 'UTF-8'));
         }
 
-        $url = $origin . $path;
-        $postFields = implode('&', $fields);
+        if ($isGet) {
+            $url = preg_split('/[?#]/', $url, 2)[0] . '?' . implode('&', $fields);
+        } else {
+            $postFields = implode('&', $fields);
+        }
     }
 } catch (UnexpectedValueException $error) {
     fwrite(STDERR, $stage . ' ' . $error->getMessage() . "\n");
