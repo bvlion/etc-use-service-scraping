@@ -16,12 +16,14 @@ if (PHP_VERSION_ID < 80200 || !extension_loaded('curl') || !extension_loaded('do
 }
 
 $outputDirectory = null;
-if ($argc > 2) {
-    fwrite(STDERR, "保存先ディレクトリは1つ指定してください。\n");
+$shouldNotify = ($argv[1] ?? null) === '--notify';
+$directoryArgument = $shouldNotify ? ($argv[2] ?? null) : ($argv[1] ?? null);
+if ($argc > ($shouldNotify ? 3 : 2) || ($shouldNotify && $directoryArgument === null)) {
+    fwrite(STDERR, "保存先ディレクトリ、または --notify と差分管理用ディレクトリを指定してください。\n");
     exit(1);
 }
-if (isset($argv[1])) {
-    $outputDirectory = realpath($argv[1]);
+if ($directoryArgument !== null) {
+    $outputDirectory = realpath($directoryArgument);
     $repository = dirname(__DIR__);
     $isInRepository = (is_dir($repository . '/.git') || is_file($repository . '/.git'))
         && ($outputDirectory === $repository || str_starts_with((string) $outputDirectory, $repository . '/'));
@@ -36,10 +38,6 @@ umask(0077);
 
 $userId = getenv('USER_ID');
 $password = getenv('PASSWORD');
-if ($userId === false || $userId === '' || $password === false || $password === '') {
-    fwrite(STDERR, "認証設定が見つかりません。\n");
-    exit(1);
-}
 
 $origin = 'https://www2.etc-meisai.jp';
 $loginPath = '/etc/R?funccode=1013000000&nextfunc=1013000000';
@@ -49,8 +47,42 @@ $referer = '';
 $postFields = null;
 $stage = 'login_page';
 $connection = curl_init();
+$lock = null;
+$pendingPath = null;
+$latestDigest = null;
+$message = '';
+$failure = null;
 
 try {
+    if ($shouldNotify) {
+        $stage = 'difference';
+        $statePath = $outputDirectory . '/before_hash.txt';
+        $lock = @fopen($outputDirectory . '/before_hash.lock', 'c');
+        if ($lock === false) {
+            throw new UnexpectedValueException('差分管理のロックを開けませんでした。');
+        }
+        if (!flock($lock, LOCK_EX | LOCK_NB, $isLocked)) {
+            if ($isLocked) {
+                fwrite(STDOUT, "別の実行が処理中です。\n");
+                exit(0);
+            }
+            throw new UnexpectedValueException('差分管理のロックを取得できませんでした。');
+        }
+        $pendingPath = $statePath . '.pending';
+        if ((file_exists($pendingPath) || is_link($pendingPath)) && !@unlink($pendingPath)) {
+            throw new UnexpectedValueException('差分管理の一時ファイルを片付けられませんでした。');
+        }
+        $state = is_file($statePath) && !is_link($statePath) ? @file_get_contents($statePath) : false;
+        $beforeHash = $state === false ? '' : trim($state);
+        if (!preg_match('/\A[0-9a-f]{64}\z/', $beforeHash)) {
+            throw new UnexpectedValueException('既存の before_hash.txt を確認できませんでした。');
+        }
+    }
+    $stage = 'login_page';
+    if ($userId === false || $userId === '' || $password === false || $password === '') {
+        throw new UnexpectedValueException('認証設定が見つかりません。');
+    }
+
     curl_setopt_array($connection, [
         CURLOPT_COOKIEFILE => '',
         CURLOPT_RETURNTRANSFER => true,
@@ -121,6 +153,9 @@ try {
                     throw new UnexpectedValueException('利用明細CSVの形式を確認できませんでした。');
                 }
 
+                if ($shouldNotify) {
+                    break;
+                }
                 if ($outputDirectory !== null) {
                     $fileName = 'etc-' . gmdate('Ymd-His') . '-' . bin2hex(random_bytes(8)) . '.csv';
                     $outputPath = $outputDirectory . '/' . $fileName;
@@ -408,10 +443,133 @@ try {
             $postFields = implode('&', $fields);
         }
     }
+    $stage = 'difference';
+    if (!mb_check_encoding($body, 'SJIS')) {
+        throw new UnexpectedValueException('利用明細CSVをShift_JISとして読み取れませんでした。');
+    }
+    $csv = mb_convert_encoding($body, 'UTF-8', 'SJIS');
+    $rows = [];
+    $row = [];
+    // Ruby CSVと同様に、引用符付きの空文字と値なしを区別する。
+    $fieldPattern = '~\G("[^"]*+(?:""[^"]*+)*+"|[^",\r\n]*)(,|\r\n|\n|\r|\z)~';
+    for ($offset = 0, $size = strlen($csv); $offset < $size || $row !== []; ) {
+        if (!preg_match($fieldPattern, $csv, $field, 0, $offset)) {
+            throw new UnexpectedValueException('利用明細CSVの行を読み取れませんでした。');
+        }
+        $value = $field[1];
+        $row[] = str_starts_with($value, '"') ? str_replace('""', '"', substr($value, 1, -1))
+            : ($value === '' ? null : $value);
+        $offset += strlen($field[0]);
+        if ($field[2] !== ',') {
+            $rows[] = $row;
+            $row = [];
+        }
+    }
+    array_shift($rows);
+    foreach (array_reverse($rows) as $row) {
+        if (count($row) < 9 || $row[2] === null || $row[3] === null) {
+            throw new UnexpectedValueException('利用明細CSVに必要な列がありません。');
+        }
+        $detail = '入: ';
+        if ($row[0] !== null && $row[1] !== null) {
+            $detail .= $row[0] . ' ' . $row[1];
+        }
+        if ($row[4] !== null) {
+            $detail .= ' = ' . $row[4];
+        }
+        $detail .= "\n出: " . $row[2] . ' ' . $row[3];
+        if ($row[5] !== null) {
+            $detail .= ' = ' . $row[5];
+        }
+        $detail .= "\n暫定金額: ";
+        if ($row[8] !== null) {
+            $detail .= preg_replace('/(\d)(?=(\d{3})+(?!\d))/', '$1,', $row[8]) . ' 円';
+        }
+        $detail .= "\n";
+        $digest = hash('sha256', $detail);
+        if ($digest === $beforeHash) {
+            break;
+        }
+        $message .= $latestDigest === null ? "新しい ETC の利用が確認されました！\n\n" : "\n\n";
+        $message .= $detail;
+        $latestDigest ??= $digest;
+    }
+    if ($latestDigest === null) {
+        fwrite(STDOUT, "新着の利用明細はありません。\n");
+        exit(0);
+    }
+
+    $pending = @fopen($pendingPath, 'xb');
+    if ($pending === false) {
+        throw new UnexpectedValueException('差分管理の一時ファイルを作成できませんでした。');
+    }
+    $written = @fwrite($pending, $latestDigest . "\n");
+    $isClosed = @fclose($pending);
+    if ($written !== 65 || !$isClosed) {
+        throw new UnexpectedValueException('次回の差分判定に使う状態を書き込めませんでした。');
+    }
 } catch (UnexpectedValueException $error) {
-    fwrite(STDERR, $stage . ' ' . $error->getMessage() . "\n");
+    $failure = $stage . ' ' . $error->getMessage();
 } catch (Throwable) {
-    fwrite(STDERR, $stage . " 処理中に予期しないエラーが発生しました。\n");
+    $failure = $stage . ' 処理中に予期しないエラーが発生しました。';
 }
 
-exit(1);
+if ($failure !== null) {
+    fwrite(STDERR, $failure . "\n");
+}
+if (!$shouldNotify) {
+    exit(1);
+}
+
+try {
+    $webhookUrl = getenv('SLACK_WEBHOOK_URL');
+    $channel = getenv($failure === null ? 'SUCCESS_CHANNEL' : 'ERROR_CHANNEL');
+    $iconUrl = getenv($failure === null ? 'SUCCESS_ICON_URL' : 'ERROR_ICON_URL');
+    if ($webhookUrl === false || filter_var($webhookUrl, FILTER_VALIDATE_URL) === false
+        || parse_url($webhookUrl, PHP_URL_SCHEME) !== 'https'
+        || $channel === false || $iconUrl === false) {
+        throw new UnexpectedValueException('Slack通知の設定を確認できませんでした。');
+    }
+    if ($failure !== null) {
+        $message = "取得できなかったためエラーメッセージの確認をお願いいたします(´･ω･`)\n\n" . $failure;
+    }
+    $webhook = curl_init($webhookUrl);
+    curl_setopt_array($webhook, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_FOLLOWLOCATION => false,
+        CURLOPT_CONNECTTIMEOUT => 10,
+        CURLOPT_TIMEOUT => 30,
+        CURLOPT_POSTFIELDS => http_build_query(['payload' => json_encode([
+            'channel' => $channel,
+            'text' => $message,
+            'icon_url' => $iconUrl,
+            'username' => 'ETC 利用明細 scraper',
+        ], JSON_THROW_ON_ERROR)]),
+    ]);
+    $acknowledgement = curl_exec($webhook);
+    $status = curl_getinfo($webhook, CURLINFO_RESPONSE_CODE);
+    if ($acknowledgement === false || $status !== 200 || trim($acknowledgement) !== 'ok') {
+        throw new UnexpectedValueException('Slack通知の成功を確認できませんでした。');
+    }
+    if ($failure === null) {
+        if (!@rename($pendingPath, $statePath)) {
+            throw new UnexpectedValueException('Slack通知後に before_hash.txt を更新できませんでした。');
+        }
+        fwrite(STDOUT, "新着の利用明細をSlackへ通知し、差分管理の状態を更新しました。\n");
+    }
+} catch (UnexpectedValueException $error) {
+    fwrite(STDERR, 'slack ' . $error->getMessage() . "\n");
+    $failure ??= 'slack';
+} catch (Throwable) {
+    fwrite(STDERR, "slack 通知処理中に予期しないエラーが発生しました。\n");
+    $failure ??= 'slack';
+} finally {
+    if ($pendingPath !== null && file_exists($pendingPath)) {
+        @unlink($pendingPath);
+    }
+    if (is_resource($lock)) {
+        fclose($lock);
+    }
+}
+
+exit($failure === null ? 0 : 1);
