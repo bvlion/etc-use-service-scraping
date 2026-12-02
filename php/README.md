@@ -99,3 +99,54 @@ printf '終了コード %s\n' "$status"
 新着があるときはSlackから `HTTP 200` と `ok` が返った後に `before_hash.txt` を置き換えます。新着なしなら通知せず、終了コード `0` になります。取得失敗時はエラー通知を試みて終了コード `1` を返します。Slack通知に失敗した場合も終了コード `1` になり、状態は更新されません。Slackの受信後に応答が途絶えた場合は、再実行の前にSlack上で受信状況を確認してください。[Slackの応答仕様](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/#handling-errors)
 
 `before_hash.lock` は同じ状態ファイルへの同時実行を防ぐため再利用します。別の処理が実行中なら、取得や通知を行わずに終了コード `0` を返します。状態の更新に使う `before_hash.txt.pending` は処理後に片付けます。強制終了で残った場合は、次回の実行で片付けます。
+
+## STEP 3 毎時実行と移行
+
+### Xserverへの配置
+
+STEP 2で使用した `$HOME/etc-csv-check` に、このPRの `php/fetch_csv.php` と `php/run-hourly.sh` をSFTPで配置します。認証情報とSlack設定は、既存の `$HOME/.config/etc-use-service-scraping/check.env` にあるシェル形式の変数を読み込みます。通知モードではSTEP 2と同じ `$HOME/etc-csv-check/state` を使います。
+
+```bash
+chmod 700 "$HOME/etc-csv-check" "$HOME/etc-csv-check/run-hourly.sh"
+test -r "$HOME/.config/etc-use-service-scraping/check.env"
+command -v flock
+/bin/bash -n "$HOME/etc-csv-check/run-hourly.sh"
+/usr/bin/php8.4 -l "$HOME/etc-csv-check/fetch_csv.php"
+```
+
+### Cronでの取得検証
+
+Xserverのサーバーパネルの「Cron設定」で「Cron設定を追加」を開き、分を `41`、時・日・月・曜日を `*` に設定します。現在のGitHub Actionsの予定時刻（毎時11分）とずらしています。コマンドには次を登録します。`/home/サーバーID` はSSHで `printf '%s\n' "$HOME"` を実行して確認した絶対パスに置き換えます。[XserverのCron設定](https://www.xserver.ne.jp/manual/man_program_cron.php)
+
+```text
+/bin/bash /home/サーバーID/etc-csv-check/run-hourly.sh
+```
+
+このコマンドは毎時、認証からCSV取得・解析まで実行します。検証中の本番Slack通知と `before_hash.txt` の更新はRuby版が引き続き担当します。検証用のCSVはメモリ内で処理します。
+
+```bash
+cd "$HOME/etc-csv-check"
+if [ -f hourly.log.1 ]; then cat hourly.log.1; fi
+if [ -f hourly.log ]; then cat hourly.log; fi
+```
+
+ログには実行開始日時（日本時間）、実行モード、CSVの成否、終了コードを1行ずつ記録します。`csv=success exit=0` が取得・解析成功です。`csv=success exit=1` は取得後の処理での失敗です。`csv=skipped` や記録のない予定時刻は成功に数えません。`exit=78` の場合は既存の `check.env` を読み込めるか確認します。ログは16 KiBで切り替え、現行と直前の2ファイルを保持します。
+
+正式採用の条件は、日本時間で3日以上に分散した10回以上の連続したCSV取得成功です。Cronの `mode=verify csv=success exit=0` を予定時刻順に確認し、失敗・未実行・スキップがあればそこから数え直します。毎時の成功が続く場合は、3日目にも成功が記録された時点で条件を確認します。
+
+### 採用後の切り替え
+
+1. GitHubの「Actions」で既存の `scraping`（`.github/workflows/scraping.yml`）を選び、メニューの「Disable workflow」で停止します。実行中・待機中の実行がすべて終わるまで待ち、最後の実行結果と `main` の `before_hash.txt` の反映を確認します。[GitHub Actionsの無効化と再有効化](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows)
+2. 最新の `main` から取得した `before_hash.txt` をXserverの `$HOME/etc-csv-check/state/before_hash.txt` に転送し、権限を600にします。最後のSlack通知と状態ファイルが一致していることを確認します。
+3. Xserverで `/bin/bash "$HOME/etc-csv-check/run-hourly.sh" --verify-state` を実行し、最新のログが `mode=verify-state csv=success exit=0` であることを確認します。この実行はCSV内に引き継いだハッシュと一致する明細があるか調べます。一致しなければSlackの履歴と突き合わせ、通知を始める前に差分の起点を確定します。
+4. GitHub Actionsの停止と状態の引き継ぎが済んだら、Cronの同じ登録のコマンド末尾へ `--notify` を追加します。最初の新着通知で実Slackへの到達、通知先・表示形式、終了コード、状態ファイルの更新を確認します。
+
+```text
+/bin/bash /home/サーバーID/etc-csv-check/run-hourly.sh --notify
+```
+
+### Ruby版への切り戻し
+
+1. Xserverの通知用Cron登録を削除して新規実行を止め、実行中の処理が終わるのを待ちます。`$HOME/etc-csv-check` で `flock -n hourly.lock true` が成功すれば、毎時実行用スクリプトは動作中ではありません。
+2. PHP版が最後に確定した `state/before_hash.txt` をGitHubの `main` の `before_hash.txt` に反映し、`scraping` は停止したまま反映を確認します。Slackが受信したか不明な通知があれば、履歴と照合してからハッシュを引き継ぎます。
+3. GitHubの「Actions」の `scraping` で「Enable workflow」を選び、次回実行で引き継いだ状態が使われることを確認します。[GitHub Actionsの再有効化](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows#enabling-a-workflow)

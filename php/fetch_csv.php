@@ -17,9 +17,10 @@ if (PHP_VERSION_ID < 80200 || !extension_loaded('curl') || !extension_loaded('do
 
 $outputDirectory = null;
 $shouldNotify = ($argv[1] ?? null) === '--notify';
-$directoryArgument = $shouldNotify ? ($argv[2] ?? null) : ($argv[1] ?? null);
-if ($argc > ($shouldNotify ? 3 : 2) || ($shouldNotify && $directoryArgument === null)) {
-    fwrite(STDERR, "保存先ディレクトリ、または --notify と差分管理用ディレクトリを指定してください。\n");
+$shouldVerify = ($argv[1] ?? null) === '--verify';
+$directoryArgument = $shouldNotify || $shouldVerify ? ($argv[2] ?? null) : ($argv[1] ?? null);
+if ($argc > ($shouldNotify || $shouldVerify ? 3 : 2) || ($shouldNotify && $directoryArgument === null)) {
+    fwrite(STDERR, "保存先、--verify [差分管理用ディレクトリ]、または --notify 差分管理用ディレクトリを指定してください。\n");
     exit(1);
 }
 if ($directoryArgument !== null) {
@@ -52,11 +53,12 @@ $pendingPath = null;
 $latestDigest = null;
 $message = '';
 $failure = null;
+$beforeHash = null;
+$hasStateMatch = false;
 
 try {
     if ($shouldNotify) {
         $stage = 'difference';
-        $statePath = $outputDirectory . '/before_hash.txt';
         $lock = @fopen($outputDirectory . '/before_hash.lock', 'c');
         if ($lock === false) {
             throw new UnexpectedValueException('差分管理のロックを開けませんでした。');
@@ -68,10 +70,14 @@ try {
             }
             throw new UnexpectedValueException('差分管理のロックを取得できませんでした。');
         }
-        $pendingPath = $statePath . '.pending';
+        $pendingPath = $outputDirectory . '/before_hash.txt.pending';
         if ((file_exists($pendingPath) || is_link($pendingPath)) && !@unlink($pendingPath)) {
             throw new UnexpectedValueException('差分管理の一時ファイルを片付けられませんでした。');
         }
+    }
+    if (($shouldNotify || $shouldVerify) && $outputDirectory !== null) {
+        $stage = 'difference';
+        $statePath = $outputDirectory . '/before_hash.txt';
         $state = is_file($statePath) && !is_link($statePath) ? @file_get_contents($statePath) : false;
         $beforeHash = $state === false ? '' : trim($state);
         if (!preg_match('/\A[0-9a-f]{64}\z/', $beforeHash)) {
@@ -153,7 +159,7 @@ try {
                     throw new UnexpectedValueException('利用明細CSVの形式を確認できませんでした。');
                 }
 
-                if ($shouldNotify) {
+                if ($shouldNotify || $shouldVerify) {
                     break;
                 }
                 if ($outputDirectory !== null) {
@@ -470,6 +476,9 @@ try {
         if (count($row) < 9 || $row[2] === null || $row[3] === null) {
             throw new UnexpectedValueException('利用明細CSVに必要な列がありません。');
         }
+        if ($shouldVerify && $beforeHash === null) {
+            continue;
+        }
         $detail = '入: ';
         if ($row[0] !== null && $row[1] !== null) {
             $detail .= $row[0] . ' ' . $row[1];
@@ -487,12 +496,23 @@ try {
         }
         $detail .= "\n";
         $digest = hash('sha256', $detail);
+        if ($shouldVerify) {
+            $hasStateMatch = $hasStateMatch || $digest === $beforeHash;
+            continue;
+        }
         if ($digest === $beforeHash) {
             break;
         }
         $message .= $latestDigest === null ? "新しい ETC の利用が確認されました！\n\n" : "\n\n";
         $message .= $detail;
         $latestDigest ??= $digest;
+    }
+    fwrite(STDOUT, "csv=success\n");
+    if ($shouldVerify) {
+        if ($beforeHash !== null && !$hasStateMatch) {
+            throw new UnexpectedValueException('取得範囲で before_hash.txt と一致する明細を確認できませんでした。');
+        }
+        exit(0);
     }
     if ($latestDigest === null) {
         fwrite(STDOUT, "新着の利用明細はありません。\n");
