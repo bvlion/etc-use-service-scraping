@@ -171,6 +171,18 @@ with (
     expired.touch()
     (logs / "unrelated.jsonl").touch()
     deliveries, requests = [], []
+    blocked_log = logs / f"{today}.jsonl"
+    blocked_log.mkdir()
+    result = subprocess.run(
+        ["/bin/bash", scripts / "run-hourly.sh"], cwd="/", timeout=10,
+        env={"HOME": str(home), "PATH": "/usr/bin:/bin", "NO_PROXY": "localhost,127.0.0.1"},
+        capture_output=True, text=True,
+    )
+    assert result.returncode == 1 and result.stdout == ""
+    assert result.stderr.strip() == "実行ログを開けませんでした。"
+    assert not requests and not deliveries and not state.exists()
+    blocked_log.rmdir()
+    print("PASS unavailable log stops before any request")
     cases = [
         ("download link", "--check", 0, "success", None, "", False),
         ("HTML form", "--check", 0, "success", None, "", False),
@@ -241,4 +253,4 @@ with (
         assert retained.is_file() and not expired.exists() and (logs / "unrelated.jsonl").is_file()
         assert persisted.stat().st_mode & 0o777 == 0o600
         print("PASS", scenario)
-    print(f"{len(cases)} cases passed")
+    print(f"{len(cases) + 1} cases passed")

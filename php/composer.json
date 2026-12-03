@@ -6,7 +6,7 @@
         "ext-curl": "*",
         "ext-dom": "*",
         "ext-mbstring": "*",
-        "symfony/dom-crawler": "^7.4"
+        "symfony/dom-crawler": "~7.4.22"
     },
     "config": {
         "sort-packages": true

@@ -30,6 +30,12 @@ if (!is_dir($logDirectory) && !@mkdir($logDirectory) && !is_dir($logDirectory)) 
     fwrite(STDERR, "ログディレクトリを作成できませんでした。\n");
     exit(1);
 }
+$logPath = $logDirectory . '/' . $startedAt->format('Y-m-d') . '.jsonl';
+$logFile = @fopen($logPath, 'ab');
+if ($logFile === false) {
+    fwrite(STDERR, "実行ログを開けませんでした。\n");
+    exit(1);
+}
 
 $stage = 'setup';
 $csvResult = 'failure';
@@ -196,8 +202,9 @@ $record = json_encode([
     'notification_error' => $failure === null ? null : $notificationFailure,
     'elapsed_ms' => intdiv(hrtime(true) - $startedNanoseconds, 1_000_000),
 ], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR) . "\n";
-$logPath = $logDirectory . '/' . $startedAt->format('Y-m-d') . '.jsonl';
-if (@file_put_contents($logPath, $record, FILE_APPEND) !== strlen($record)) {
+$written = @fwrite($logFile, $record);
+$isClosed = @fclose($logFile);
+if ($written !== strlen($record) || !$isClosed) {
     fwrite(STDERR, "実行ログを書き込めませんでした。\n");
     exit(1);
 }

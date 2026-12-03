@@ -4,7 +4,7 @@ PHP 8.5系のCLIでETC利用明細を取得し、既存Ruby版と同じ書式・
 
 ## 初回配置
 
-必要なのは `/usr/bin/php8.5`（`curl`・`dom`・`mbstring`）、Bash、Git、配備用のComposer 2です。Composer公式の検証手順でPHARを入手し、`$HOME/.local/bin/composer` に置きます。[Xserverのコマンドパス](https://www.xserver.ne.jp/manual/man_program_soft.php) · [Composerの入手手順](https://getcomposer.org/download/)
+必要なのは `/usr/bin/php8.5`、Bash、Git、配備用のComposer 2です。PHPの直接依存はネイティブの `curl`・`dom`・`mbstring` で、現在のロックでは推移依存として `iconv` も必要です。Composer公式の検証手順でPHARを入手し、`$HOME/.local/bin/composer` に置きます。[Xserverのコマンドパス](https://www.xserver.ne.jp/manual/man_program_soft.php) · [Composerの入手手順](https://getcomposer.org/download/)
 
 XserverのSSHで次を実行します。
 
@@ -20,7 +20,7 @@ XserverのSSHで次を実行します。
 )
 ```
 
-既存の `~/.config/etc-use-service-scraping/check.env` を読み込みます。運用ディレクトリ直下に `before_hash.txt`、`logs/`、Gitの作業ツリー `code/` を置きます。コード更新の対象は `code/` です。
+既存の `~/.config/etc-use-service-scraping/check.env` をBashで読み込みます。権限600で管理し、既存の `USER_ID`、`PASSWORD`、`SLACK_WEBHOOK_URL`、`SUCCESS_CHANNEL`、`SUCCESS_ICON_URL`、`ERROR_CHANNEL`、`ERROR_ICON_URL` を引き継ぎます。運用ディレクトリ直下に `before_hash.txt`、`logs/`、Gitの作業ツリー `code/` を置きます。コード更新の対象は `code/` です。
 
 ## コードの反映・更新・切り戻し
 
@@ -42,6 +42,7 @@ XserverのSSHで次を実行します。
   "$php" -r 'if (!extension_loaded("mbstring")) { fwrite(STDERR, "mbstring拡張が必要です。\n"); exit(1); }'
   git switch --detach "$revision"
   "$php" "$composer" --working-dir=php install --no-dev --no-interaction
+  "$php" "$composer" --working-dir=php check-platform-reqs --no-dev
   "$php" -l php/fetch_csv.php
   "$php" -l php/download.php
   /bin/bash -n php/run-hourly.sh
@@ -72,11 +73,26 @@ Ruby版に切り戻す場合は、本番Cronを削除してバッチの終了を
 
 新着なしの場合は通知しません。Slackが `HTTP 200` と `ok` を返した後に `before_hash.txt` を更新します。取得に失敗した場合はエラー通知を試み、異常終了します。Slackが受信したか不明な場合や、通知後の状態保存に失敗した場合は、Slackの履歴とハッシュを照合してから再実行します。通常運用でハッシュが取得範囲にない場合は、Ruby版と同様に取得範囲の明細が通知対象です。[Slackの応答仕様](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/#handling-errors)
 
-`logs/YYYY-MM-DD.jsonl` に日本時間の実行日時、CSV取得・解析の成否、終了コード、失敗理由、処理時間を記録します。日別ファイルの全記録が90日を過ぎたら、毎時実行時に削除します。認証情報・Cookie・応答本文・利用明細はログに含めません。定期実行の成功時は標準出力を空にして、毎時のCronメールを抑えます。
+`logs/YYYY-MM-DD.jsonl` に日本時間の実行日時、CSV取得・解析の成否、終了コード、失敗理由、処理時間を記録します。日別ファイルの全記録が90日を過ぎたら、毎時実行時に削除します。認証情報・Cookie・応答本文・利用明細はログに含めません。実行ログを開けない場合は通信を始める前に異常終了します。Cronのエラー出力で確認してください。成功時は標準出力を空にします。
+
+## セキュリティ更新
+
+- **PHPと拡張**　アプリの要件は `8.5.*` です。Xserverが提供する8.5系のセキュリティ更新を適用し、`/usr/bin/php8.5 -v` でCLIに反映されたことを確認します。拡張やリンク先ライブラリは同じ環境の更新に従います。アプリから拡張の版番号を個別に固定する必要はありません。PHP 8.5のセキュリティサポートは2029年12月末までです。終了前に次の対応系列を検証します。[PHPのサポート期間](https://www.php.net/supported-versions.php)
+- **Composer依存**　DomCrawlerは無効なフィールドセットの項目を除外する修正を含む7.4.22以降の7.4系を使います。実際の版は `php/composer.lock` に固定します。月1回と脆弱性の通知時に `composer --working-dir=php audit --locked` を実行します。更新する場合は開発環境のPHP 8.5系で `composer --working-dir=php update symfony/dom-crawler --with-all-dependencies` を実行し、監査と下記のテストを通したロックファイルを配備します。PHARのセキュリティ更新もComposer公式手順で適用します。DomCrawler 7.4系列は2029年11月までセキュリティ修正の対象です。[DomCrawlerの修正が入ったリリース](https://symfony.com/blog/symfony-7-4-22-released) · [Symfony 7.4のサポート期間](https://symfony.com/releases/7.4) · [Composer audit](https://getcomposer.org/doc/03-cli.md#audit)
+
+## 移行完了後の整理
+
+PHPの定期取得、実Slackへの新着通知、`before_hash.txt` の更新を確認するまでは、Ruby版へ切り戻せる状態を維持します。撤去はこの確認と移行完了の判断を経て、別の変更として行います。
+
+- `scraper.rb`、`Gemfile`、`Gemfile.lock`、`Intel/`、`M1/`、`.env.local.sample`、引き継ぎ済みのルート `before_hash.txt` を削除します。
+- `.github/workflows/scraping.yml` と、そのスケジュールを維持するための `.github/workflows/extend.yml`、Bundler用の `.github/dependabot.yml` を削除します。旧検証ブランチの `PHP STEP 0 verification` も無効化します。この検証を含めて `ENV_BASE64` の用途が残っていないことを確認し、GitHub Actionsのシークレットから削除します。
+- ルートの `.gitignore` はRuby専用項目を整理し、明細の誤追加を避ける `*.csv` は残します。`.github/CODEOWNERS` はブランチ保護で必要かを確認します。PHP版のコード・Composer定義・統合テスト・手順書を残します。
+
+移行後の取得スケジューラはXserverのCronです。テストとComposer依存の確認は配備前に開発環境で行います。GitHubではComposerのロックファイルが依存関係グラフに反映され、Dependabotアラートの対象になることを確認します。[Dependabotアラート](https://docs.github.com/en/code-security/concepts/supply-chain-security/dependabot-alerts)
 
 ## ローカルテスト
 
-PHP 8.5系と必要な拡張、Composer 2、Python 3、OpenSSLを用意し、リポジトリのルートで実行します。テストはローカルのHTTP・TLSサーバーを使います。
+PHP 8.5系と必要な拡張、Composer 2、サポート期間中のPython 3.11以降、OpenSSL、タイムゾーンデータを開発環境に用意し、リポジトリのルートで実行します。Pythonの標準ライブラリでローカルにETC用HTTPサーバーとSlack用TLSサーバーを立て、実際のPHPランチャーを試験します。Python用パッケージの追加は不要です。正式運用のXserverにはテスト用のPythonやOpenSSLコマンドを入れる必要はありません。[PythonのHTTPサーバー](https://docs.python.org/3/library/http.server.html)
 
 ```bash
 export PHP_BINARY="${PHP_BINARY:-$(command -v php)}"
