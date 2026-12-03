@@ -104,7 +104,7 @@ printf '終了コード %s\n' "$status"
 
 ### Xserverへの配置
 
-STEP 2で使用した `$HOME/etc-csv-check` に、このPRの `php/fetch_csv.php` と `php/run-hourly.sh` をSFTPで配置します。認証情報とSlack設定は、既存の `$HOME/.config/etc-use-service-scraping/check.env` にあるシェル形式の変数を読み込みます。通知モードではSTEP 2と同じ `$HOME/etc-csv-check/state` を使います。
+現在のCron検証では、`$HOME/etc-csv-check` に配置済みのコミット `2087cac` の `php/fetch_csv.php` と `php/run-hourly.sh` を使います。認証情報とSlack設定は、既存の `$HOME/.config/etc-use-service-scraping/check.env` にあるシェル形式の変数を読み込みます。正式運用の配置は下の手順を参照してください。[検証時のコミット](https://github.com/bvlion/etc-use-service-scraping/tree/2087cac081da95c2f5038038b5968b31a0be321a/php)
 
 ```bash
 chmod 700 "$HOME/etc-csv-check" "$HOME/etc-csv-check/run-hourly.sh"
@@ -134,19 +134,86 @@ if [ -f hourly.log ]; then cat hourly.log; fi
 
 正式採用の条件は、日本時間で3日以上に分散した10回以上の連続したCSV取得成功です。Cronの `mode=verify csv=success exit=0` を予定時刻順に確認し、失敗・未実行・スキップがあればそこから数え直します。毎時の成功が続く場合は、3日目にも成功が記録された時点で条件を確認します。
 
-### 採用後の切り替え
+## 正式運用の配置と更新
 
-1. GitHubの「Actions」で既存の `scraping`（`.github/workflows/scraping.yml`）を選び、メニューの「Disable workflow」で停止します。実行中・待機中の実行がすべて終わるまで待ち、最後の実行結果と `main` の `before_hash.txt` の反映を確認します。[GitHub Actionsの無効化と再有効化](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows)
-2. 最新の `main` から取得した `before_hash.txt` をXserverの `$HOME/etc-csv-check/state/before_hash.txt` に転送し、権限を600にします。最後のSlack通知と状態ファイルが一致していることを確認します。
-3. Xserverで `/bin/bash "$HOME/etc-csv-check/run-hourly.sh" --verify-state` を実行し、最新のログが `mode=verify-state csv=success exit=0` であることを確認します。この実行はCSV内に引き継いだハッシュと一致する明細があるか調べます。一致しなければSlackの履歴と突き合わせ、通知を始める前に差分の起点を確定します。
-4. GitHub Actionsの停止と状態の引き継ぎが済んだら、Cronの同じ登録のコマンド末尾へ `--notify` を追加します。最初の新着通知で実Slackへの到達、通知先・表示形式、終了コード、状態ファイルの更新を確認します。
+本番作業はSTEP 3の採用条件を確認した後に行います。`$HOME/etc-csv-check` は検証用です。正式運用では、公開ディレクトリの外に次の構成を用意します。
 
 ```text
-/bin/bash /home/サーバーID/etc-csv-check/run-hourly.sh --notify
+~/etc-use-service-scraping/
+  code/        GitHubから取得したコード
+  state/       before_hash.txt と差分管理のロック
+  logs/        日本時間の日付ごとの実行ログ
+  deploy.lock  Cronとコード更新を同時に実行しないためのロック
+  hourly.lock  多重実行防止用のロック
+~/.config/etc-use-service-scraping/check.env  既存の認証情報とSlack設定
 ```
+
+### 初回配置
+
+XserverのSSHで、既存の `check.env` が読めることと、`git`・`flock`・PHP 8.4 CLIが使えることを確認します。既存の設定ファイルはその場所から読み込みます。以下で権限700・600の運用ディレクトリとロックを用意し、コード用のリポジトリを取得します。
+
+```bash
+(
+  set -eu
+  umask 077
+  base="$HOME/etc-use-service-scraping"
+  test -r "$HOME/.config/etc-use-service-scraping/check.env"
+  command -v git
+  command -v flock
+  /usr/bin/php8.4 -v
+  mkdir -p "$base/state" "$base/logs"
+  touch "$base/deploy.lock"
+  git clone --no-checkout https://github.com/bvlion/etc-use-service-scraping.git "$base/code"
+)
+```
+
+### 初回のコード反映・以降の更新・コードの切り戻し
+
+`revision` にはGitHubの `main` に反映済みの、動作を確認した完全なコミットIDを指定します。コードの切り戻しでは、直前に使用していたコミットIDを指定して同じ操作を行います。表示される切り替え前後のコミットIDを作業記録に残します。更新前にPHPとBashの構文を確認し、Cronと共通のロックを取ってからコードを切り替えます。[Git switchの仕様](https://git-scm.com/docs/git-switch)
+
+```bash
+(
+  set -euo pipefail
+  base="$HOME/etc-use-service-scraping"
+  revision='確認済みの完全なコミットID'
+  [[ $revision =~ ^[0-9a-f]{40}$ ]]
+  cd "$base/code"
+  git fetch origin main
+  git merge-base --is-ancestor "$revision" origin/main
+  git show "$revision:php/fetch_csv.php" | /usr/bin/php8.4 -l
+  git show "$revision:php/run-hourly.sh" | /bin/bash -n
+  git rev-parse HEAD
+  flock "$base/deploy.lock" git switch --detach "$revision"
+  git rev-parse HEAD
+)
+```
+
+毎時処理は配置済みのコードを使います。更新対象は `code/` 内だけなので、配置後の転送作業、Cronコマンドの変更、認証設定や差分状態の再配置は不要です。コードを切り戻しても、切り戻し直前に確定した `before_hash.txt` とログを引き継ぎます。
+
+### 正式運用のログ
+
+`logs/YYYY-MM-DD.log` に、日本時間の開始日時、動作モード、CSVの成否、終了コード、失敗理由の分類、処理時間（秒）を1行ずつ記録します。`csv=success exit=1` は取得後の処理での失敗です。`reason=slack_failed` はSlack通知の失敗、`reason=login_failed` はログイン判定の失敗を表します。ログは実行時に毎回整理し、全行が90日を過ぎた日別ファイルを自動で削除します。設定値やPHPの生の出力は記録しません。
+
+### 正式運用へ切り替える
+
+1. GitHubの「Actions」で `scraping`（`.github/workflows/scraping.yml`）を無効化し、待機中・実行中の処理の終了を確認します。最後のSlack通知に対応する、最新の `main` の `before_hash.txt` を本番の `state/before_hash.txt` へ転送し、権限600にします。[GitHub Actionsの無効化と再有効化](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows)
+2. Xserverで以下を実行し、`logs/` に `mode=verify-state csv=success exit=0` が出たことを確認します。不一致の場合はSlackの履歴と照合し、差分の起点を確定してから通知を有効にします。
+
+   ```bash
+   base="$HOME/etc-use-service-scraping"
+   flock "$base/deploy.lock" env ETC_DATA_DIR="$base" /bin/bash "$base/code/php/run-hourly.sh" --verify-state
+   ```
+
+3. Xserverの検証用Cron登録を止め、実行中の検証が終了してから、本番のCronを分 `41`、他の欄を `*` として登録します。`/home/サーバーID` をXserverの `$HOME` の絶対パスに置き換えます。最初の新着で、Slackの通知先・形式と差分状態の更新を確認します。[XserverのCron設定](https://www.xserver.ne.jp/manual/man_program_cron.php)
+
+   ```text
+   /usr/bin/flock /home/サーバーID/etc-use-service-scraping/deploy.lock /usr/bin/env ETC_DATA_DIR=/home/サーバーID/etc-use-service-scraping /bin/bash /home/サーバーID/etc-use-service-scraping/code/php/run-hourly.sh --notify
+   ```
+
+4. 本番の動作と検証記録の保存を確認した後、`$HOME/etc-csv-check` 内の旧スクリプト、検証ログ、検証用の `state/`、`output/` のCSVを必要に応じて整理します。検証結果を残す場合は、必要なログを手元に退避してから削除します。認証設定と本番データは検証ディレクトリの外にあります。
 
 ### Ruby版への切り戻し
 
-1. Xserverの通知用Cron登録を削除して新規実行を止め、実行中の処理が終わるのを待ちます。`$HOME/etc-csv-check` で `flock -n hourly.lock true` が成功すれば、毎時実行用スクリプトは動作中ではありません。
-2. PHP版が最後に確定した `state/before_hash.txt` をGitHubの `main` の `before_hash.txt` に反映し、`scraping` は停止したまま反映を確認します。Slackが受信したか不明な通知があれば、履歴と照合してからハッシュを引き継ぎます。
-3. GitHubの「Actions」の `scraping` で「Enable workflow」を選び、次回実行で引き継いだ状態が使われることを確認します。[GitHub Actionsの再有効化](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows#enabling-a-workflow)
+1. Xserverの本番Cron登録を削除し、SSHで `flock "$HOME/etc-use-service-scraping/deploy.lock" true` を実行して処理の終了を待ちます。
+2. 本番の `state/before_hash.txt` をGitHubの `main` に反映し、`scraping` を停止した状態で反映を確認します。Slackで受信できたか不明な通知は、履歴と照合してからハッシュを引き継ぎます。
+3. GitHubの「Actions」で `scraping` を再有効化し、次回実行で引き継いだ状態が使われることを確認します。[GitHub Actionsの再有効化](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows#enabling-a-workflow)
