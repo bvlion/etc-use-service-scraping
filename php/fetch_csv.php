@@ -94,12 +94,16 @@ try {
             $row = [];
         }
     }
-    if (count(array_shift($rows) ?? []) < 9) {
-        throw new UnexpectedValueException('利用明細CSVの見出しに必要な列がありません。');
+    $expectedHeader = [
+        '利用年月日（自）', '時分（自）', '利用年月日（至）', '時分（至）', '利用ＩＣ（自）', '利用ＩＣ（至）',
+        '割引前料金', 'ＥＴＣ割引額', '通行料金', '還元額適用料金', '後納料金', '車種', '車両番号', 'ＥＣカード番号', '備考',
+    ];
+    if (array_shift($rows) !== $expectedHeader) {
+        throw new UnexpectedValueException('利用明細CSVの見出しが確認済みの形式と一致しません。');
     }
     foreach ($rows as $row) {
-        if (count($row) < 9 || $row[2] === null || $row[3] === null) {
-            throw new UnexpectedValueException('利用明細CSVに必要な列がありません。');
+        if (count($row) !== count($expectedHeader) || $row[2] === null || $row[3] === null) {
+            throw new UnexpectedValueException('利用明細CSVの明細行の列数または必須項目が正しくありません。');
         }
     }
     $csvResult = 'success';

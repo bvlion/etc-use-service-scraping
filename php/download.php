@@ -190,12 +190,11 @@ function downloadEtcCsv(string $userId, string $password): string
                 $form = new Form($forms->item(0), $url, 'POST');
                 $path = $exportPath;
             } else {
-                $legacyLink = $xpath->query('/html/body/center/div[2]/ul/li[6]/a')->item(0);
                 $controls = [];
                 foreach ($xpath->query('//a[@href or @onclick] | //button[not(@disabled)]
                     | //input[not(@disabled) and (@type="button" or @type="submit")]') as $control) {
                     $file = (string) parse_url($control->getAttribute('href'), PHP_URL_PATH);
-                    if (preg_match('/\.csv$/i', $file) || preg_match('/\.csv$/i', $control->getAttribute('download'))) {
+                    if ($control->tagName === 'a' && !$control->hasAttribute('onclick') && preg_match('/\.csv$/i', $file)) {
                         $controls[] = $control;
                         continue;
                     }
@@ -207,7 +206,7 @@ function downloadEtcCsv(string $userId, string $password): string
                     }
                     foreach ($labels as $label) {
                         $label = trim(strtr($label, ['Ｃ' => 'C', 'Ｓ' => 'S', 'Ｖ' => 'V', '　' => ' ']));
-                        if (preg_match('/^(?:利用)?明細\s*CSV|^CSV(?:\s*(?:出力|ダウンロード))?$/iu', $label)) {
+                        if (preg_match('/\A(?:(?:利用)?明細\s*)?CSV(?:\s*(?:出力|ダウンロード))?\z/iu', $label)) {
                             $controls[] = $control;
                             break;
                         }
@@ -217,10 +216,10 @@ function downloadEtcCsv(string $userId, string $password): string
                 if (count($controls) > 1) {
                     throw new UnexpectedValueException('CSV出力の操作が複数あり、送信先を特定できませんでした。');
                 }
-                $control = $controls[0] ?? $legacyLink;
-                if (!$control instanceof DOMElement) {
+                if ($controls === []) {
                     throw new UnexpectedValueException('CSV出力の表示やリンクを確認できませんでした。');
                 }
+                $control = $controls[0];
 
                 $path = trim($control->getAttribute('href'));
                 $action = trim($control->getAttribute('onclick'));

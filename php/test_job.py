@@ -29,12 +29,16 @@ LOGIN_FORM = f"""<form name="frm">
 <input type="button" name="focusTarget" onclick="submitPage('frm','{LOGIN}');">
 </form>"""
 AUTHENTICATED = '<a href="/logout">ログアウト</a><form name="frm"></form>'
-CSV = (
-    "a,b,c,d,e,f,g,h,i\r\n"
-    "2026/12/01,12:00,2026/12/01,13:00,入口,出口,,,1234\r\n"
-    ',,2026/12/02,10:00,,"第一\r\n出口",,,\r\n'
-    ',,2026/12/02,13:00,"","道路,「中央」""Ａ""",,,""\r\n'
+CSV_HEADER = (
+    "利用年月日（自）,時分（自）,利用年月日（至）,時分（至）,利用ＩＣ（自）,利用ＩＣ（至）,"
+    "割引前料金,ＥＴＣ割引額,通行料金,還元額適用料金,後納料金,車種,車両番号,ＥＣカード番号,備考\r\n"
 ).encode("shift_jis")
+CSV_ROWS = (
+    "2026/12/01,12:00,2026/12/01,13:00,入口,出口,,,1234,,,,,,\r\n"
+    ',,2026/12/02,10:00,,"第一\r\n出口",,,,,,,,,\r\n'
+    ',,2026/12/02,13:00,"","道路,「中央」""Ａ""",,,"",,,,,,\r\n'
+).encode("shift_jis")
+CSV = CSV_HEADER + CSV_ROWS
 # The text and digests are based on the Ruby CSV reader and formatter.
 OLD = "入: 2026/12/01 12:00 = 入口\n出: 2026/12/01 13:00 = 出口\n暫定金額: 1,234 円\n"
 NEW = '入:  = \n出: 2026/12/02 13:00 = 道路,「中央」"Ａ"\n暫定金額:  円\n'
@@ -101,7 +105,17 @@ class Fixture(BaseHTTPRequestHandler):
             return self.reply(CSV, content="text/csv")
         assert self.path == EXPORT and not data
         if scenario == "download link":
-            return self.reply('<a href="/export.csv">利用明細CSV出力</a>')
+            return self.reply('<a href="/export.csv">ファイル</a>')
+        if scenario == "positional link":
+            return self.reply("""<center><div></div><div><ul>
+                <li>1</li><li>2</li><li>3</li><li>4</li><li>5</li>
+                <li><a href="#" onclick="submitPage('frm','/unrelated');">別の操作</a></li>
+                </ul></div></center><form name="frm"></form>""")
+        if scenario == "CSV metadata on unrelated links":
+            return self.reply("""<form name="frm"></form>
+                <a href="/file.csv" onclick="submitPage('frm','/unrelated');">別の操作</a>
+                <a href="/unrelated" download="file.csv">別の操作</a>
+                <a href="/unrelated">利用明細CSV設定</a>""")
         if scenario == "ETC JavaScript form":
             return self.reply("""<form name="download"><input name="period" value="今月" type="hidden"></form>
                 <a href="#" onclick="submitOpenPage('download','/script.csv','self'); return false;">
@@ -115,9 +129,17 @@ class Fixture(BaseHTTPRequestHandler):
                 </form><button type="submit" form="output" formaction="/form.csv" formmethod="post"
                 name="mode" value="csv">利用明細CSV出力</button>''')
         if scenario == "empty CSV":
-            return self.reply(b"a,b,c,d,e,f,g,h,i\r\n", content="text/csv")
+            return self.reply(CSV_HEADER, content="text/csv")
+        if scenario == "wrong CSV header":
+            return self.reply(b"x,x,x,x,x,x,x,x,x,x,x,x,x,x,x\r\n" + CSV_ROWS, content="text/csv")
+        if scenario == "reordered CSV header":
+            columns = CSV_HEADER.split(b",")
+            columns[0], columns[1] = columns[1], columns[0]
+            return self.reply(b",".join(columns) + CSV_ROWS, content="text/csv")
+        if scenario == "extra CSV column":
+            return self.reply(CSV_HEADER + CSV_ROWS.rstrip(b"\r\n") + b",extra\r\n", content="text/csv")
         if scenario == "invalid CSV":
-            return self.reply(b"a,b,c,d,e,f,g,h,i\r\nbroken,row", content="text/csv")
+            return self.reply(CSV_HEADER + b"broken,row", content="text/csv")
         return self.reply(CSV, content="text/csv")
 
 
@@ -185,6 +207,8 @@ with (
     print("PASS unavailable log stops before any request")
     cases = [
         ("download link", "--check", 0, "success", None, "", False),
+        ("positional link", "--check", 1, "failure", None, "CSV出力の表示やリンク", False),
+        ("CSV metadata on unrelated links", "--check", 1, "failure", None, "CSV出力の表示やリンク", False),
         ("HTML form", "--check", 0, "success", None, "", False),
         ("ETC JavaScript form", "--check", 0, "success", None, "", False),
         ("new", "notify", 0, "success", "#new", "", True),
@@ -200,7 +224,10 @@ with (
         ("foreign redirect", "--check", 1, "failure", None, "同一オリジン", False),
         ("credential redirect", "--check", 1, "failure", None, "HTTP 307", False),
         ("unknown charset", "--check", 1, "failure", None, "文字コード", False),
-        ("invalid CSV", "notify", 1, "failure", "#errors", "必要な列", False),
+        ("wrong CSV header", "notify", 1, "failure", "#errors", "見出し", False),
+        ("reordered CSV header", "notify", 1, "failure", "#errors", "見出し", False),
+        ("invalid CSV", "notify", 1, "failure", "#errors", "列数", False),
+        ("extra CSV column", "notify", 1, "failure", "#errors", "列数", False),
         ("missing config", "--check", 1, "failure", None, "check.env", False),
     ]
     for scenario, mode, exit_code, csv_result, channel, reason, updates_state in cases:
@@ -247,6 +274,8 @@ with (
             assert requests == ["/slack"]
         if scenario in ("foreign redirect", "credential redirect"):
             assert requests == [LOGIN, LOGIN]
+        if scenario in ("positional link", "CSV metadata on unrelated links"):
+            assert requests == [LOGIN, LOGIN, "/signed-in", EXPORT]
         assert state.read_text() == (NEW_HASH if updates_state else initial)
         assert not (state.parent / "before_hash.txt.pending").exists()
         assert not list(data_dir.rglob("*.csv"))
