@@ -1,0 +1,34 @@
+{
+    "name": "bvlion/etc-use-service-scraping",
+    "description": "ETC利用明細を定期取得してSlackに通知するCLIバッチ",
+    "type": "project",
+    "require": {
+        "php": "8.5.*",
+        "ext-curl": "*",
+        "ext-dom": "*",
+        "ext-mbstring": "*",
+        "symfony/dom-crawler": "~7.4.22"
+    },
+    "require-dev": {
+        "phpunit/phpunit": "^13.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "Bvlion\\Etc\\": "src/"
+        }
+    },
+    "scripts": {
+        "test": "phpunit --bootstrap vendor/autoload.php tests",
+        "check": [
+            "@composer validate --no-check-publish",
+            "@php -l bin/etc-meisai.php",
+            "@php -l src/CurlSession.php",
+            "@composer check-platform-reqs",
+            "@composer audit --locked",
+            "@test"
+        ]
+    },
+    "config": {
+        "sort-packages": true
+    }
+}

@@ -1,5 +1,6 @@
-vendor
-.bundle
-.env.local
+/vendor/
+/.phpunit.result.cache
+/before_hash.txt
+/logs/
+check.env
 *.csv
-downloads
