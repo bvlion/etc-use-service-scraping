@@ -6,9 +6,9 @@ PHP CLIが公式サイトからCSVを取得し、既存Ruby版の before_hash.tx
 
 ## 初回配置
 
-XserverへSSHで接続します。PHP 8.2以上のCLIと curl・dom・mbstring、Git、Bash、flock、配備用のComposer 2が必要です。ランチャーは検証時と同じ /usr/bin/php8.4 を使用します。[Xserverのコマンドパス](https://www.xserver.ne.jp/manual/man_program_soft.php)
+XserverへSSHで接続します。正式運用と配備では `/usr/bin/php8.5` を使います。PHP 8.5系のCLIと `curl`・`dom`・`mbstring`、Git、Bash、`flock`、配備用のComposer 2が必要です。ComposerのPHP要件は `8.5.*` で、8.5系のパッチ更新を許容します。[Xserverのコマンドパス](https://www.xserver.ne.jp/manual/man_program_soft.php) · [Composerのバージョン制約](https://getcomposer.org/doc/articles/versions.md#wildcard-version-range-)
 
-Composer公式の検証手順でComposer 2を取得し、PHARを `$HOME/.local/bin/composer` に置きます。配備時にPHP 8.4でこのPHARを呼び出します。[Composer公式のインストール手順](https://getcomposer.org/download/)
+Composer公式の検証手順でComposer 2を取得し、PHARを `$HOME/.local/bin/composer` に置きます。配備時は `/usr/bin/php8.5` でこのPHARを実行し、実際のPHPと拡張で要件を確認します。[Composer公式のインストール手順](https://getcomposer.org/download/)
 
 ```bash
 (
@@ -18,7 +18,8 @@ Composer公式の検証手順でComposer 2を取得し、PHARを `$HOME/.local/b
   test -r "$HOME/.config/etc-use-service-scraping/check.env"
   command -v git
   command -v flock
-  /usr/bin/php8.4 -m
+  /usr/bin/php8.5 -v
+  /usr/bin/php8.5 -m
   mkdir -p "$base/logs"
   chmod 700 "$base" "$base/logs"
   test -r "$HOME/.local/bin/composer"
@@ -79,9 +80,12 @@ logs/YYYY-MM-DD.jsonl に、実行開始日時（日本時間）、実行モー�
 
 ## ローカルテスト
 
-Linux上でPHP CLIと必要な拡張、Composer、Python 3、OpenSSL、flockを用意し、リポジトリのルートから実行します。ETCサービスとSlackの代わりにローカルの試験用サーバーを使います。
+Linux上でPHP 8.5系のCLIと必要な拡張、Composer 2のPHAR、Python 3、OpenSSL、`flock` を用意します。リポジトリのルートで以下を実行します。`php` がPHP 8.5系を指していることを確認し、必要に応じて `PHP_BINARY` と `COMPOSER_PHAR` のパスを指定します。ETCサービスとSlackの代わりにローカルの試験用サーバーを使います。
 
 ```bash
-composer --working-dir=php install
+export PHP_BINARY="${PHP_BINARY:-$(command -v php)}"
+COMPOSER_PHAR="${COMPOSER_PHAR:-$HOME/.local/bin/composer}"
+"$PHP_BINARY" -v
+"$PHP_BINARY" "$COMPOSER_PHAR" --working-dir=php install
 python3 php/test_job.py
 ```

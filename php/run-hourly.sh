@@ -23,5 +23,5 @@ if ! . "$HOME/.config/etc-use-service-scraping/check.env" >/dev/null 2>&1; then
 fi
 set +a
 
-exec /usr/bin/php8.4 -d display_errors=0 -d log_errors=0 \
+exec /usr/bin/php8.5 -d display_errors=0 -d log_errors=0 \
     "$directory/fetch_csv.php" "${1:---verify}" "$dataDirectory"

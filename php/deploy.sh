@@ -5,7 +5,7 @@ umask 077
 
 base="$HOME/etc-use-service-scraping"
 revision="${1:-}"
-php=/usr/bin/php8.4
+php=/usr/bin/php8.5
 composer="$HOME/.local/bin/composer"
 if [[ ! $revision =~ ^[0-9a-f]{40}$ ]]; then
     printf 'mainにある完全なコミットIDを1つ指定してください。\n' >&2
@@ -19,6 +19,8 @@ trap 'rm -rf -- "$staging"' EXIT
 git -C "$base/source" archive "$revision" php | tar -x --strip-components=1 -C "$staging"
 "$php" "$composer" --working-dir="$staging" install --no-dev --no-interaction --prefer-dist --no-progress
 "$php" "$composer" --working-dir="$staging" check-platform-reqs --no-dev
+# Composerはpolyfillでもmbstringの要件を満たすため、ネイティブ拡張を確認する。
+"$php" -r 'if (!extension_loaded("mbstring")) { fwrite(STDERR, "mbstring拡張が必要です。\n"); exit(1); }'
 "$php" -l "$staging/download.php"
 "$php" -l "$staging/fetch_csv.php"
 bash -n "$staging/run-hourly.sh"

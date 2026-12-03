@@ -13,11 +13,13 @@ umask(0077);
 
 $mode = $argv[1] ?? '--verify';
 $dataDirectory = realpath($argv[2] ?? '');
+$repository = dirname(__DIR__);
+$codeDirectory = file_exists($repository . '/.git') ? $repository : __DIR__;
 if ($argc !== 3 || !in_array($mode, ['--verify', '--verify-state', '--notify'], true)
     || $dataDirectory === false || !is_dir($dataDirectory) || !is_writable($dataDirectory)
     || (fileperms($dataDirectory) & 0077) !== 0
     || preg_match('~(^|/)public_html(/|$)~i', $dataDirectory)
-    || $dataDirectory === dirname(__DIR__) || str_starts_with($dataDirectory, dirname(__DIR__) . '/')) {
+    || $dataDirectory === $codeDirectory || str_starts_with($dataDirectory, $codeDirectory . '/')) {
     fwrite(STDERR, "実行モードと、公開領域・作業ツリーの外にある権限700のデータディレクトリを指定してください。\n");
     exit(1);
 }
@@ -38,8 +40,9 @@ $notificationFailure = null;
 $message = '';
 $pendingPath = null;
 try {
-    if (PHP_VERSION_ID < 80200 || !extension_loaded('curl') || !extension_loaded('dom') || !extension_loaded('mbstring')) {
-        throw new UnexpectedValueException('PHP 8.2以上のCLIとcurl・dom・mbstring拡張が必要です。');
+    if (PHP_MAJOR_VERSION !== 8 || PHP_MINOR_VERSION !== 5
+        || !extension_loaded('curl') || !extension_loaded('dom') || !extension_loaded('mbstring')) {
+        throw new UnexpectedValueException('PHP 8.5系のCLIとcurl・dom・mbstring拡張が必要です。');
     }
     if (getenv('ETC_CONFIG_ERROR') === '1') {
         throw new UnexpectedValueException('check.env を読み込めませんでした。');

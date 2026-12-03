@@ -17,6 +17,12 @@ from urllib.parse import parse_qs
 from zoneinfo import ZoneInfo
 
 CODE = Path(__file__).resolve().parent
+PHP = shutil.which(os.environ.get("PHP_BINARY", "php"))
+if PHP is None or subprocess.run(
+    [PHP, "-r", "exit(PHP_MAJOR_VERSION === 8 && PHP_MINOR_VERSION === 5 ? 0 : 1);"],
+    check=False,
+).returncode != 0:
+    raise SystemExit("PHP 8.5系のCLIを使用してください。PHP_BINARYで実行ファイルを指定できます。")
 LOGIN = "/etc/R?funccode=1013000000&nextfunc=1013000000"
 EXPORT = "/etc/R?funccode=1013000000&nextfunc=1013500000"
 LOGIN_FORM = f"""<form name="frm">
@@ -134,11 +140,13 @@ with (
     for server in (etc, slack):
         threading.Thread(target=server.serve_forever, daemon=True).start()
 
-    scripts = home / "code" / "php"
-    scripts.mkdir(parents=True)
-    (scripts / "vendor").symlink_to(CODE / "vendor", target_is_directory=True)
     data_dir = home / "etc-use-service-scraping"
     data_dir.mkdir(mode=0o700)
+    scripts = data_dir / "release-a"
+    scripts.mkdir(mode=0o700)
+    (scripts / "vendor").symlink_to(CODE / "vendor", target_is_directory=True)
+    current = data_dir / "current"
+    current.symlink_to(scripts.name, target_is_directory=True)
     logs = data_dir / "logs"
     logs.mkdir(mode=0o700)
     state = data_dir / "before_hash.txt"
@@ -149,9 +157,7 @@ with (
     # TLS still verifies the test host; only the fixture CA is added.
     (scripts / "fetch_csv.php").write_text(job.replace("CURLOPT_TIMEOUT => 30,", f"CURLOPT_TIMEOUT => 30, CURLOPT_CAINFO => '{cert}',"))
     launcher = (CODE / "run-hourly.sh").read_text()
-    php = shutil.which("php")
-    assert php is not None
-    (scripts / "run-hourly.sh").write_text(launcher.replace("/usr/bin/php8.4", php))
+    (scripts / "run-hourly.sh").write_text(launcher.replace("/usr/bin/php8.5", PHP))
 
     config = home / ".config/etc-use-service-scraping/check.env"
     config.parent.mkdir(parents=True)
@@ -198,7 +204,7 @@ with (
         if scenario == "missing config":
             config.unlink()
         process = subprocess.Popen(
-            ["/bin/bash", scripts / "run-hourly.sh", mode], cwd="/",
+            ["/bin/bash", current / "run-hourly.sh", mode], cwd="/",
             env={"HOME": str(home), "PATH": "/usr/bin:/bin", "NO_PROXY": "localhost,127.0.0.1"},
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )

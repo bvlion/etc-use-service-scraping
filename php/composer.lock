@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "95765edc8c2183d1305b0c5178bff5ae",
+    "content-hash": "c6b090d701370fc8c28f2e52aa560b33",
     "packages": [
         {
             "name": "masterminds/html5",
@@ -393,14 +393,11 @@
     "prefer-stable": false,
     "prefer-lowest": false,
     "platform": {
-        "php": "^8.2",
+        "php": "8.5.*",
         "ext-curl": "*",
         "ext-dom": "*",
         "ext-mbstring": "*"
     },
     "platform-dev": {},
-    "platform-overrides": {
-        "php": "8.2.0"
-    },
-    "plugin-api-version": "2.6.0"
+    "plugin-api-version": "2.9.0"
 }
