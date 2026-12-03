@@ -10,6 +10,7 @@ import shutil
 import ssl
 import subprocess
 import tempfile
+import time
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs
@@ -69,7 +70,7 @@ class Fixture(BaseHTTPRequestHandler):
 
     def do_POST(self):
         requests.append(self.path)
-        data = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+        data = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode(), encoding="euc_jp")
         if self.path == "/slack":
             assert state.read_text() == initial
             deliveries.append(json.loads(data["payload"][0]))
@@ -88,9 +89,27 @@ class Fixture(BaseHTTPRequestHandler):
             if scenario == "additional authentication":
                 return self.reply("<h2>追加認証</h2>" + AUTHENTICATED)
             return self.reply("", 302, Location="/signed-in")
+        if self.path == "/form.csv":
+            assert data == {"期間": ["今月"], "checked": ["yes"], "mode": ["csv"]}, data
+            return self.reply(CSV, content="text/csv")
+        if self.path == "/script.csv":
+            assert data == {"period": ["今月"]}, data
+            return self.reply(CSV, content="text/csv")
         assert self.path == EXPORT and not data
         if scenario == "download link":
             return self.reply('<a href="/export.csv">利用明細CSV出力</a>')
+        if scenario == "ETC JavaScript form":
+            return self.reply("""<form name="download"><input name="period" value="今月" type="hidden"></form>
+                <a href="#" onclick="submitOpenPage('download','/script.csv','self'); return false;">
+                利用明細ＣＳＶ出力</a>""")
+        if scenario == "HTML form":
+            return self.reply('''<form id="output" action="/wrong" method="get">
+                <select name="期間"><option value="先月">先月</option><option selected value="今月">今月</option></select>
+                <fieldset disabled><input name="disabled" value="omit"></fieldset>
+                <input type="checkbox" name="checked" value="yes" checked>
+                <input type="checkbox" name="unchecked" value="omit">
+                </form><button type="submit" form="output" formaction="/form.csv" formmethod="post"
+                name="mode" value="csv">利用明細CSV出力</button>''')
         if scenario == "invalid CSV":
             return self.reply(b"a,b,c,d,e,f,g,h,i\r\nbroken,row", content="text/csv")
         return self.reply(CSV, content="text/csv")
@@ -117,12 +136,12 @@ with (
 
     scripts = home / "code" / "php"
     scripts.mkdir(parents=True)
+    (scripts / "vendor").symlink_to(CODE / "vendor", target_is_directory=True)
     data_dir = home / "etc-use-service-scraping"
     data_dir.mkdir(mode=0o700)
-    (data_dir / "state").mkdir(mode=0o700)
     logs = data_dir / "logs"
     logs.mkdir(mode=0o700)
-    state = data_dir / "state/before_hash.txt"
+    state = data_dir / "before_hash.txt"
     download = (CODE / "download.php").read_text()
     assert download.count("https://www2.etc-meisai.jp") == 1
     (scripts / "download.php").write_text(download.replace("https://www2.etc-meisai.jp", f"http://127.0.0.1:{etc.server_port}"))
@@ -151,6 +170,8 @@ with (
     cases = [
         ("verify", "--verify", 0, "success", None, "", False),
         ("download link", "--verify", 0, "success", None, "", False),
+        ("HTML form", "--verify", 0, "success", None, "", False),
+        ("ETC JavaScript form", "--verify", 0, "success", None, "", False),
         ("new", "--notify", 0, "success", "#new", "", True),
         ("unchanged", "--notify", 0, "success", None, "", False),
         ("matching state", "--verify-state", 0, "success", None, "", False),
@@ -163,7 +184,7 @@ with (
         ("credential redirect", "--verify", 1, "failure", None, "HTTP 307", False),
         ("unknown charset", "--verify", 1, "failure", None, "文字コード", False),
         ("invalid CSV", "--notify", 1, "failure", "#errors", "必要な列", False),
-        ("lock busy", "--notify", 75, "skipped", None, "処理中", False),
+        ("lock waits", "--verify", 0, "success", None, "", False),
         ("missing config", "--verify", 1, "failure", None, "check.env", False),
     ]
     for scenario, mode, exit_code, csv_result, channel, reason, updates_state in cases:
@@ -171,18 +192,23 @@ with (
         requests.clear()
         initial = NEW_HASH if scenario == "unchanged" else "0" * 64 + "\n" if scenario == "missing state match" else OLD_HASH
         state.write_text(initial)
-        if scenario == "lock busy":
+        if scenario == "lock waits":
             lock = (data_dir / "run.lock").open("a")
             fcntl.flock(lock, fcntl.LOCK_EX)
         if scenario == "missing config":
             config.unlink()
-        result = subprocess.run(
-            ["/bin/bash", scripts / "run-hourly.sh", mode], cwd="/", timeout=10,
+        process = subprocess.Popen(
+            ["/bin/bash", scripts / "run-hourly.sh", mode], cwd="/",
             env={"HOME": str(home), "PATH": "/usr/bin:/bin", "NO_PROXY": "localhost,127.0.0.1"},
-            capture_output=True, text=True,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
-        assert result.returncode == exit_code, (scenario, result)
-        output = result.stdout + result.stderr
+        if scenario == "lock waits":
+            time.sleep(0.2)
+            assert process.poll() is None and not requests
+            lock.close()
+        stdout, stderr = process.communicate(timeout=10)
+        assert process.returncode == exit_code, (scenario, stdout, stderr)
+        output = stdout + stderr
         record = json.loads(output)
         persisted = logs / (record["started_at"][:10] + ".jsonl")
         assert json.loads(persisted.read_text().splitlines()[-1]) == record
@@ -201,8 +227,6 @@ with (
             assert deliveries[0]["text"].endswith(record["reason"])
         if scenario in ("foreign redirect", "credential redirect"):
             assert requests == [LOGIN, LOGIN]
-        if scenario == "lock busy":
-            lock.close()
         assert state.read_text() == (NEW_HASH if updates_state else initial)
         assert not (state.parent / "before_hash.txt.pending").exists()
         assert not list(data_dir.rglob("*.csv"))

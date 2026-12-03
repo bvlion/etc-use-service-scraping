@@ -1,0 +1,17 @@
+{
+    "name": "bvlion/etc-use-service-scraping",
+    "type": "project",
+    "require": {
+        "php": "^8.2",
+        "ext-curl": "*",
+        "ext-dom": "*",
+        "ext-mbstring": "*",
+        "symfony/dom-crawler": "^7.4"
+    },
+    "config": {
+        "platform": {
+            "php": "8.2.0"
+        },
+        "sort-packages": true
+    }
+}

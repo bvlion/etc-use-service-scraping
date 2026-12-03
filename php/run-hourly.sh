@@ -2,14 +2,18 @@
 
 set -u
 set +x
+umask 077
 export PATH=/usr/bin:/bin
-directory=$(cd -- "$(dirname -- "$0")" && pwd -P) || exit 1
 dataDirectory="${ETC_DATA_DIR:-$HOME/etc-use-service-scraping}"
 
 if (( $# > 1 )); then
     printf '実行モードは1つだけ指定してください。\n' >&2
     exit 64
 fi
+
+exec 9>"$dataDirectory/run.lock" || exit 1
+flock 9 || exit 1
+directory=$(cd -- "$(dirname -- "$0")" && pwd -P) || exit 1
 
 unset ETC_CONFIG_ERROR
 set -a
