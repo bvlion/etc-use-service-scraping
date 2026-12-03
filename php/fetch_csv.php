@@ -11,16 +11,15 @@ ini_set('display_errors', '0');
 ini_set('log_errors', '0');
 umask(0077);
 
-$mode = $argv[1] ?? '--verify';
-$dataDirectory = realpath($argv[2] ?? '');
-$repository = dirname(__DIR__);
-$codeDirectory = file_exists($repository . '/.git') ? $repository : __DIR__;
-if ($argc !== 3 || !in_array($mode, ['--verify', '--verify-state', '--notify'], true)
+$dataDirectory = realpath($argv[1] ?? '');
+$shouldCheck = ($argv[2] ?? null) === '--check';
+$codeDirectory = dirname(__DIR__);
+if ($argc < 2 || $argc > 3 || ($argc === 3 && !$shouldCheck)
     || $dataDirectory === false || !is_dir($dataDirectory) || !is_writable($dataDirectory)
     || (fileperms($dataDirectory) & 0077) !== 0
     || preg_match('~(^|/)public_html(/|$)~i', $dataDirectory)
     || $dataDirectory === $codeDirectory || str_starts_with($dataDirectory, $codeDirectory . '/')) {
-    fwrite(STDERR, "実行モードと、公開領域・作業ツリーの外にある権限700のデータディレクトリを指定してください。\n");
+    fwrite(STDERR, "公開領域・作業ツリーの外にあるデータディレクトリと、必要に応じて --check を指定してください。\n");
     exit(1);
 }
 
@@ -32,13 +31,13 @@ if (!is_dir($logDirectory) && !@mkdir($logDirectory) && !is_dir($logDirectory)) 
     exit(1);
 }
 
-$shouldNotify = $mode === '--notify';
 $stage = 'setup';
 $csvResult = 'failure';
 $failure = null;
 $notificationFailure = null;
 $message = '';
-$pendingPath = null;
+$statePath = $dataDirectory . '/before_hash.txt';
+$pendingPath = $statePath . '.pending';
 try {
     if (PHP_MAJOR_VERSION !== 8 || PHP_MINOR_VERSION !== 5
         || !extension_loaded('curl') || !extension_loaded('dom') || !extension_loaded('mbstring')) {
@@ -48,20 +47,10 @@ try {
         throw new UnexpectedValueException('check.env を読み込めませんでした。');
     }
 
-    $beforeHash = null;
-    if ($mode !== '--verify') {
-        $stage = 'difference';
-        $statePath = $dataDirectory . '/before_hash.txt';
-        $beforeHash = trim((string) @file_get_contents($statePath));
-        if (!preg_match('/\A[0-9a-f]{64}\z/', $beforeHash)) {
-            throw new UnexpectedValueException('既存の before_hash.txt を読み取れませんでした。');
-        }
-        if ($shouldNotify) {
-            $pendingPath = $statePath . '.pending';
-            if ((file_exists($pendingPath) || is_link($pendingPath)) && !@unlink($pendingPath)) {
-                throw new UnexpectedValueException('差分更新の一時ファイルを削除できませんでした。');
-            }
-        }
+    $stage = 'difference';
+    $beforeHash = trim((string) @file_get_contents($statePath));
+    if (!preg_match('/\A[0-9a-f]{64}\z/', $beforeHash)) {
+        throw new UnexpectedValueException('既存の before_hash.txt を読み取れませんでした。');
     }
 
     $userId = getenv('USER_ID');
@@ -109,36 +98,34 @@ try {
     }
     $csvResult = 'success';
 
-    if ($beforeHash !== null) {
-        $stage = 'difference';
-        $newDetails = [];
-        $latestDigest = null;
-        $hasStateMatch = false;
-        foreach (array_reverse($rows) as $row) {
-            $entry = $row[0] !== null && $row[1] !== null ? $row[0] . ' ' . $row[1] : '';
-            $exit = $row[2] . ' ' . $row[3];
-            $amount = $row[8] === null ? '' : preg_replace('/(\d)(?=(\d{3})+(?!\d))/', '$1,', $row[8]) . ' 円';
-            $detail = '入: ' . $entry . ($row[4] === null ? '' : ' = ' . $row[4]) . "\n"
-                . '出: ' . $exit . ($row[5] === null ? '' : ' = ' . $row[5]) . "\n"
-                . '暫定金額: ' . $amount . "\n";
-            $digest = hash('sha256', $detail);
-            if ($digest === $beforeHash) {
-                $hasStateMatch = true;
-                break;
-            }
-            $latestDigest ??= $digest;
-            $newDetails[] = $detail;
+    $stage = 'difference';
+    $newDetails = [];
+    $latestDigest = null;
+    $hasStateMatch = false;
+    foreach (array_reverse($rows) as $row) {
+        $entry = $row[0] !== null && $row[1] !== null ? $row[0] . ' ' . $row[1] : '';
+        $exit = $row[2] . ' ' . $row[3];
+        $amount = $row[8] === null ? '' : preg_replace('/(\d)(?=(\d{3})+(?!\d))/', '$1,', $row[8]) . ' 円';
+        $detail = '入: ' . $entry . ($row[4] === null ? '' : ' = ' . $row[4]) . "\n"
+            . '出: ' . $exit . ($row[5] === null ? '' : ' = ' . $row[5]) . "\n"
+            . '暫定金額: ' . $amount . "\n";
+        $digest = hash('sha256', $detail);
+        if ($digest === $beforeHash) {
+            $hasStateMatch = true;
+            break;
         }
+        $latestDigest ??= $digest;
+        $newDetails[] = $detail;
+    }
 
-        if ($mode === '--verify-state' && !$hasStateMatch) {
-            throw new UnexpectedValueException('取得範囲に before_hash.txt と一致する明細がありません。');
+    if ($shouldCheck && !$hasStateMatch) {
+        throw new UnexpectedValueException('取得範囲に before_hash.txt と一致する明細がありません。');
+    }
+    if (!$shouldCheck && $latestDigest !== null) {
+        if (@file_put_contents($pendingPath, $latestDigest . "\n") !== 65) {
+            throw new UnexpectedValueException('次回の差分判定に使う状態を書き込めませんでした。');
         }
-        if ($shouldNotify && $latestDigest !== null) {
-            if (@file_put_contents($pendingPath, $latestDigest . "\n") !== 65) {
-                throw new UnexpectedValueException('次回の差分判定に使う状態を書き込めませんでした。');
-            }
-            $message = "新しい ETC の利用が確認されました！\n\n" . implode("\n\n", $newDetails);
-        }
+        $message = "新しい ETC の利用が確認されました！\n\n" . implode("\n\n", $newDetails);
     }
 } catch (UnexpectedValueException $error) {
     $failure = $stage . ' ' . $error->getMessage();
@@ -146,7 +133,7 @@ try {
     $failure = $stage . ' 予期しないエラーが発生しました。';
 }
 
-if ($shouldNotify && ($message !== '' || ($failure !== null && $stage !== 'setup'))) {
+if (!$shouldCheck && ($message !== '' || ($failure !== null && $stage !== 'setup'))) {
     try {
         $webhookUrl = getenv('SLACK_WEBHOOK_URL');
         $channel = getenv($failure === null ? 'SUCCESS_CHANNEL' : 'ERROR_CHANNEL');
@@ -187,7 +174,7 @@ if ($shouldNotify && ($message !== '' || ($failure !== null && $stage !== 'setup
 }
 
 $cutoff = $startedAt->modify('-90 days')->format('Y-m-d');
-$cleanupFailed = $pendingPath !== null && file_exists($pendingPath) && !@unlink($pendingPath);
+$cleanupFailed = !$shouldCheck && file_exists($pendingPath) && !@unlink($pendingPath);
 foreach (glob($logDirectory . '/*.jsonl') ?: [] as $oldLog) {
     $name = basename($oldLog);
     if (preg_match('/\A\d{4}-\d{2}-\d{2}\.jsonl\z/', $name) && $name < $cutoff . '.jsonl'
@@ -202,7 +189,7 @@ $exitCode = $failure === null && $notificationFailure === null ? 0 : 1;
 
 $record = json_encode([
     'started_at' => $startedAt->format(DATE_ATOM),
-    'mode' => substr($mode, 2),
+    'mode' => $shouldCheck ? 'check' : 'notify',
     'csv' => $csvResult,
     'exit' => $exitCode,
     'reason' => $failure ?? $notificationFailure,
@@ -214,5 +201,9 @@ if (@file_put_contents($logPath, $record, FILE_APPEND) !== strlen($record)) {
     fwrite(STDERR, "実行ログを書き込めませんでした。\n");
     exit(1);
 }
-fwrite($exitCode === 0 ? STDOUT : STDERR, $record);
+if ($exitCode !== 0) {
+    fwrite(STDERR, $record);
+} elseif ($shouldCheck) {
+    fwrite(STDOUT, $record);
+}
 exit($exitCode);

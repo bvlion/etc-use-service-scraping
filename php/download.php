@@ -237,13 +237,10 @@ function downloadEtcCsv(string $userId, string $password): string
                         $form = new Form($forms->item(0), $url, 'POST');
                     } elseif (preg_match("~^(?:return\s+)?goPage\\(\s*'([^']+)'\s*\\)\s*;?(?:\s*return false\s*;?)?$~", $action, $matches)) {
                         $path = $matches[1];
-                        $isGet = true;
                     } else {
                         throw new UnexpectedValueException('CSV出力の送信形式を確認できませんでした。');
                     }
-                } elseif ($control->tagName === 'a') {
-                    $isGet = true;
-                } else {
+                } elseif ($control->tagName !== 'a') {
                     if (strtolower($control->getAttribute('type')) === 'button') {
                         throw new UnexpectedValueException('CSVボタンの送信形式を確認できませんでした。');
                     }
