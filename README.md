@@ -52,7 +52,7 @@ XserverのSSHで作業します。正式運用は `/usr/bin/php8.5` とネイテ
 /bin/bash "$HOME/etc-use-service-scraping/code/bin/etc-meisai" --check
 ```
 
-定期実行は分 `41`、他の欄を `*` にし、`/home/サーバーID` を実際のホームディレクトリの絶対パスに置き換えて登録します。[XserverのCron設定](https://www.xserver.ne.jp/manual/man_program_cron.php)
+正式運用の定期実行は、mainのスケジュールと同じく分 `11`、他の欄を `*` にします。`/home/サーバーID` を実際のホームディレクトリの絶対パスに置き換えて登録します。[XserverのCron設定](https://www.xserver.ne.jp/manual/man_program_cron.php)
 
 ```text
 /bin/bash /home/サーバーID/etc-use-service-scraping/code/bin/etc-meisai

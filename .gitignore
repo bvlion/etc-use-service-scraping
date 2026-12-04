@@ -3,4 +3,5 @@
 /before_hash.txt
 /logs/
 check.env
+.env.local
 *.csv
