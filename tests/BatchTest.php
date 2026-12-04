@@ -28,6 +28,7 @@ final class BatchTest extends TestCase
     private const SETTINGS = [
         'USER_ID' => 'private-user',
         'PASSWORD' => 'private-password',
+        'GITHUB_TOKEN' => 'private_token',
         'SLACK_WEBHOOK_URL' => 'https://example.invalid/private-hook',
         'SUCCESS_CHANNEL' => '#new',
         'SUCCESS_ICON_URL' => 'https://example.invalid/new.png',
@@ -71,6 +72,8 @@ final class BatchTest extends TestCase
             'Slack error' => ['Slack error', false, 1, 'success', '#new', false],
             'Slack non-OK success' => ['Slack non-OK', false, 1, 'success', '#new', false],
             'Slack response uncertain' => ['Slack uncertain', false, 1, 'success', '#new', false],
+            'GitHub read failure' => ['GitHub read failure', false, 1, 'failure', '#errors', false],
+            'GitHub write conflict' => ['GitHub conflict', false, 1, 'success', '#new', false],
         ];
     }
 
@@ -83,8 +86,6 @@ final class BatchTest extends TestCase
             'invalid state' => "invalid\n",
             default => hash('sha256', self::OLD) . "\n",
         };
-        $state = $this->directory . '/before_hash.txt';
-        file_put_contents($state, $before);
         $today = new DateTimeImmutable('now', new DateTimeZone('Asia/Tokyo'));
         $older = $this->directory . '/logs/' . $today->modify('-91 days')->format('Y-m-d') . '.jsonl';
         $retained = $this->directory . '/logs/' . $today->modify('-90 days')->format('Y-m-d') . '.jsonl';
@@ -93,6 +94,37 @@ final class BatchTest extends TestCase
 
         $calls = [];
         $messages = [];
+        $githubCalls = [];
+        $blobSha = str_repeat('a', 40);
+        $github = static function (string $url, ?string $body, array $headers, ?string $method = null)
+            use (&$githubCalls, &$messages, $before, $blobSha, $scenario): HttpResponse {
+            $githubCalls[] = $method ?? 'GET';
+            self::assertContains('Authorization: Bearer private_token', $headers);
+            $endpoint = 'https://api.github.com/repos/bvlion/etc-use-service-scraping/contents/before_hash.txt';
+            if ($method === null) {
+                self::assertSame($endpoint . '?ref=main', $url);
+                self::assertNull($body);
+                self::assertSame([], $messages);
+                return $scenario === 'GitHub read failure'
+                    ? new HttpResponse(401, 'private-response')
+                    : new HttpResponse(200, json_encode([
+                        'type' => 'file',
+                        'encoding' => 'base64',
+                        'sha' => $blobSha,
+                        'content' => base64_encode($before),
+                    ], JSON_THROW_ON_ERROR));
+            }
+            self::assertSame('PUT', $method);
+            self::assertSame($endpoint, $url);
+            self::assertSame(['#new'], array_column($messages, 'channel'));
+            self::assertSame([
+                'message' => 'Update before_hash',
+                'content' => base64_encode(hash('sha256', self::NEW) . "\n"),
+                'sha' => $blobSha,
+                'branch' => 'main',
+            ], json_decode($body, true, flags: JSON_THROW_ON_ERROR));
+            return $scenario === 'GitHub conflict' ? new HttpResponse(409, 'private-response') : new HttpResponse(200, '{}');
+        };
         $client = new EtcCsvClient(static function (string $url, ?string $body) use (&$calls, $scenario): HttpResponse {
             $calls[] = [$url, $body];
             return match (count($calls)) {
@@ -107,9 +139,9 @@ final class BatchTest extends TestCase
                 }, 'SJIS'), 'text/csv'),
             };
         });
-        $slack = new SlackWebhook(static function (string $url, string $body) use (&$messages, $state, $before, $scenario): HttpResponse {
+        $slack = new SlackWebhook(static function (string $url, string $body) use (&$messages, &$githubCalls, $scenario): HttpResponse {
             self::assertSame(self::SETTINGS['SLACK_WEBHOOK_URL'], $url);
-            self::assertSame($before, file_get_contents($state));
+            self::assertSame(['GET'], $githubCalls);
             parse_str($body, $parameters);
             $messages[] = json_decode($parameters['payload'], true, flags: JSON_THROW_ON_ERROR);
             return match ($scenario) {
@@ -126,7 +158,7 @@ final class BatchTest extends TestCase
         if ($scenario === 'missing Slack config') {
             unset($settings['ERROR_CHANNEL']);
         }
-        self::assertSame($exit, (new Batch($client, $slack))->run($this->directory, $check, $settings, $output, $error));
+        self::assertSame($exit, (new Batch($client, $slack, $github))->run($this->directory, $check, $settings, $output, $error));
         $log = file_get_contents($this->directory . '/logs/' . $today->format('Y-m-d') . '.jsonl');
         $record = json_decode($log, true, flags: JSON_THROW_ON_ERROR);
         self::assertSame($csvResult, $record['csv']);
@@ -134,11 +166,21 @@ final class BatchTest extends TestCase
         self::assertGreaterThanOrEqual(0, $record['elapsed_ms']);
         self::assertSame($exit === 0 ? null : true, $record['reason'] === null ? null : true);
         self::assertStringNotContainsString('private-', $log);
+        self::assertStringNotContainsString('private_token', $log);
+        self::assertStringNotContainsString(trim($before), $log);
         self::assertStringNotContainsString('道路', $log);
         self::assertFileDoesNotExist($older);
         self::assertFileExists($retained);
-        self::assertFileDoesNotExist($state . '.pending');
-        self::assertSame($advances ? hash('sha256', self::NEW) . "\n" : $before, file_get_contents($state));
+        self::assertFileDoesNotExist($this->directory . '/before_hash.txt');
+        $expectedMethods = match (true) {
+            $scenario === 'missing config' => [],
+            $advances || $scenario === 'GitHub conflict' => ['GET', 'PUT'],
+            default => ['GET'],
+        };
+        self::assertSame($expectedMethods, $githubCalls);
+        if ($scenario === 'GitHub conflict') {
+            self::assertStringContainsString('github Slack通知後', $record['reason']);
+        }
         self::assertSame($channel === null ? [] : [$channel], array_column($messages, 'channel'));
         if ($channel === '#new') {
             self::assertSame([
@@ -172,7 +214,7 @@ final class BatchTest extends TestCase
         };
         $output = fopen('php://memory', 'w+');
         $error = fopen('php://memory', 'w+');
-        self::assertSame(1, (new Batch(new EtcCsvClient($request), new SlackWebhook($request)))
+        self::assertSame(1, (new Batch(new EtcCsvClient($request), new SlackWebhook($request), $request))
             ->run($this->directory, false, self::SETTINGS, $output, $error));
         self::assertSame(0, $calls);
         rewind($error);
@@ -181,12 +223,18 @@ final class BatchTest extends TestCase
         fclose($error);
     }
 
-    public function testOversizedSlackMessageIsNotSent(): void
+    public function testLongSlackMessageIsSentInOneRequest(): void
     {
-        $slack = new SlackWebhook(static fn () => self::fail('上限超過時はSlackへ送信しません。'));
-        $this->expectException(UnexpectedValueException::class);
-        $this->expectExceptionMessage('4万文字');
-        $slack->send(self::SETTINGS['SLACK_WEBHOOK_URL'], '#new', '', str_repeat('明', 40001));
+        $message = str_repeat('明', 40001);
+        $requestCount = 0;
+        $slack = new SlackWebhook(static function (string $url, string $body) use ($message, &$requestCount): HttpResponse {
+            ++$requestCount;
+            parse_str($body, $parameters);
+            self::assertSame($message, json_decode($parameters['payload'], true, flags: JSON_THROW_ON_ERROR)['text']);
+            return new HttpResponse(200, 'ok');
+        });
+        $slack->send(self::SETTINGS['SLACK_WEBHOOK_URL'], '#new', '', $message);
+        self::assertSame(1, $requestCount);
     }
 
     public function testCsvRejectsIncorrectColumnCount(): void

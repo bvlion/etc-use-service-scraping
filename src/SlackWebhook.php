@@ -14,9 +14,6 @@ final class SlackWebhook
 
     public function send(string $url, string $channel, string $iconUrl, string $message): void
     {
-        if (mb_strlen($message, 'UTF-8') > 40000) {
-            throw new UnexpectedValueException('通知本文がSlackの4万文字の上限を超えています。');
-        }
         $payload = http_build_query(['payload' => json_encode([
             'channel' => $channel,
             'text' => $message,

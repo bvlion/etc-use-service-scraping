@@ -1,6 +1,5 @@
 /vendor/
 /.phpunit.result.cache
-/before_hash.txt
 /logs/
 check.env
 .env.local

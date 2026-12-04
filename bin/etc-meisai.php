@@ -42,5 +42,6 @@ require $autoload;
 $batch = new Batch(
     new EtcCsvClient((new CurlSession(useCookies: true))(...)),
     new SlackWebhook((new CurlSession(timeout: 30))(...)),
+    (new CurlSession(timeout: 30))(...),
 );
 exit($batch->run($dataDirectory, $shouldCheck, getenv(), STDOUT, STDERR));

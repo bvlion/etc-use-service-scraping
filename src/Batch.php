@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bvlion\Etc;
 
+use Closure;
 use DateTimeImmutable;
 use DateTimeZone;
 use Throwable;
@@ -11,9 +12,12 @@ use UnexpectedValueException;
 
 final class Batch
 {
+    private const HASH_URL = 'https://api.github.com/repos/bvlion/etc-use-service-scraping/contents/before_hash.txt';
+
     public function __construct(
         private readonly EtcCsvClient $client,
         private readonly SlackWebhook $slack,
+        private readonly Closure $githubRequest,
     ) {
     }
 
@@ -46,17 +50,33 @@ final class Batch
         $webhookUrl = $settings['SLACK_WEBHOOK_URL'] ?? false;
         $hasWebhookUrl = $webhookUrl !== false && filter_var($webhookUrl, FILTER_VALIDATE_URL)
             && parse_url($webhookUrl, PHP_URL_SCHEME) === 'https';
-        $statePath = $dataDirectory . '/before_hash.txt';
-        $pendingPath = $statePath . '.pending';
         try {
             if (($settings['ETC_CONFIG_ERROR'] ?? false) === '1') {
                 throw new UnexpectedValueException('check.env を読み込めませんでした。');
             }
 
-            $stage = 'difference';
-            $beforeHash = trim((string) @file_get_contents($statePath));
-            if (!preg_match('/\A[0-9a-f]{64}\z/', $beforeHash)) {
-                throw new UnexpectedValueException('既存の before_hash.txt を読み取れませんでした。');
+            $stage = 'github';
+            $githubToken = $settings['GITHUB_TOKEN'] ?? '';
+            if (!preg_match('/\A[A-Za-z0-9_]+\z/', $githubToken)) {
+                throw new UnexpectedValueException('GitHubの認証設定を確認できませんでした。');
+            }
+            $githubHeaders = [
+                'Authorization: Bearer ' . $githubToken,
+                'Accept: application/vnd.github+json',
+                'X-GitHub-Api-Version: 2026-03-10',
+            ];
+            $response = ($this->githubRequest)(self::HASH_URL . '?ref=main', null, $githubHeaders);
+            if ($response->status !== 200) {
+                throw new UnexpectedValueException('GitHubの before_hash.txt を読み取れませんでした。HTTP ' . $response->status);
+            }
+            $hashFile = json_decode($response->body, true);
+            $blobSha = $hashFile['sha'] ?? null;
+            $content = $hashFile['content'] ?? null;
+            $beforeHash = is_string($content) ? trim((string) base64_decode($content, true)) : '';
+            if (($hashFile['type'] ?? null) !== 'file' || ($hashFile['encoding'] ?? null) !== 'base64'
+                || !is_string($blobSha) || !preg_match('/\A[0-9a-f]{40}\z/', $blobSha)
+                || !preg_match('/\A[0-9a-f]{64}\z/', $beforeHash)) {
+                throw new UnexpectedValueException('GitHubの before_hash.txt の書式を確認できませんでした。');
             }
 
             $userId = $settings['USER_ID'] ?? false;
@@ -86,10 +106,7 @@ final class Batch
                 $stage = 'slack';
                 throw new UnexpectedValueException('Slack通知の設定を確認できませんでした。');
             }
-            if (!$shouldCheck && $latestDigest !== null) {
-                if (@file_put_contents($pendingPath, $latestDigest . "\n") !== 65) {
-                    throw new UnexpectedValueException('次回の差分判定に使う状態を書き込めませんでした。');
-                }
+            if (!$shouldCheck) {
                 $message = $newMessage;
             }
         } catch (UnexpectedValueException $error) {
@@ -110,9 +127,6 @@ final class Batch
                 }
 
                 $this->slack->send($webhookUrl, $channel, $iconUrl, $message);
-                if ($failure === null && !@rename($pendingPath, $statePath)) {
-                    throw new UnexpectedValueException('Slack通知後に before_hash.txt を更新できませんでした。');
-                }
             } catch (UnexpectedValueException $error) {
                 $notificationFailure = 'slack ' . $error->getMessage();
             } catch (Throwable) {
@@ -120,8 +134,26 @@ final class Batch
             }
         }
 
+        if (!$shouldCheck && $failure === null && $notificationFailure === null && $latestDigest !== null) {
+            try {
+                $response = ($this->githubRequest)(self::HASH_URL, json_encode([
+                    'message' => 'Update before_hash',
+                    'content' => base64_encode($latestDigest . "\n"),
+                    'sha' => $blobSha,
+                    'branch' => 'main',
+                ], JSON_THROW_ON_ERROR), [...$githubHeaders, 'Content-Type: application/json'], method: 'PUT');
+                if ($response->status !== 200) {
+                    throw new UnexpectedValueException('Slack通知後に before_hash.txt を更新できませんでした。HTTP ' . $response->status);
+                }
+            } catch (UnexpectedValueException $error) {
+                $failure = 'github ' . $error->getMessage();
+            } catch (Throwable) {
+                $failure = 'github before_hash.txt の更新で予期しないエラーが発生しました。';
+            }
+        }
+
         $cutoff = $startedAt->modify('-90 days')->format('Y-m-d');
-        $cleanupFailed = !$shouldCheck && file_exists($pendingPath) && !@unlink($pendingPath);
+        $cleanupFailed = false;
         foreach (glob($logDirectory . '/*.jsonl') ?: [] as $oldLog) {
             $name = basename($oldLog);
             if (preg_match('/\A\d{4}-\d{2}-\d{2}\.jsonl\z/', $name) && $name < $cutoff . '.jsonl'
@@ -130,7 +162,7 @@ final class Batch
             }
         }
         if ($cleanupFailed) {
-            $failure ??= 'cleanup 期限切れログまたは一時ファイルを削除できませんでした。';
+            $failure ??= 'cleanup 期限切れログを削除できませんでした。';
         }
         $exitCode = $failure === null && $notificationFailure === null ? 0 : 1;
 

@@ -22,7 +22,11 @@ XserverのSSHで作業します。正式運用は `/usr/bin/php8.5` とネイテ
 )
 ```
 
-`~/.config/etc-use-service-scraping/check.env` はBash形式で、権限600で管理します。読み込む項目は `USER_ID`、`PASSWORD`、`SLACK_WEBHOOK_URL`、`SUCCESS_CHANNEL`、`SUCCESS_ICON_URL`、`ERROR_CHANNEL`、`ERROR_ICON_URL` です。通知済みの `before_hash.txt` と `logs/` は `$HOME/etc-use-service-scraping` 直下に置きます。稼働前に、最後に通知した明細に対応するSHA-256の1行を `before_hash.txt` として権限600で配置します。
+`~/.config/etc-use-service-scraping/check.env` はBash形式で、権限600で管理します。`USER_ID`、`PASSWORD`、`SLACK_WEBHOOK_URL`、`SUCCESS_CHANNEL`、`SUCCESS_ICON_URL`、`ERROR_CHANNEL`、`ERROR_ICON_URL` は既存の設定を使います。
+
+正式運用時に `GITHUB_TOKEN` を同じファイルに追加します。対象をこのリポジトリに限定した fine-grained personal access token を発行し、リポジトリ権限の **Contents** を **Read and write** に設定します。有効期限前に更新してください。この権限は単一ファイルには限定できないため、トークンは専用にし、GitやCIには登録しません。[GitHubのトークン管理](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens)
+
+毎回GitHubの `main` から `before_hash.txt` を読み込みます。Xserverのファイルが消失した場合は、設定とコードを復元するだけで最新のハッシュを使って再開できます。Xserver側には `$HOME/etc-use-service-scraping/logs/` に実行ログを保持します。コードの更新・切り戻しはGitHub上のハッシュに影響しません。
 
 ## 初回のコード反映・更新・切り戻し
 
@@ -46,7 +50,7 @@ XserverのSSHで作業します。正式運用は `/usr/bin/php8.5` とネイテ
 )
 ```
 
-配備後は `--check` でCSV取得、保存済みハッシュとの一致、Slack設定の項目を確認できます。このモードはSlackに送信せず、ハッシュを更新しません。現在のCSVにハッシュが含まれない場合は、Slackの履歴と照合します。コード更新が失敗した場合はCronを停止したまま、表示された更新前のコミットIDで上の手順を再実行します。
+配備後は `--check` でCSV取得、GitHubの保存済みハッシュとの一致、Slack設定の項目を確認できます。このモードはSlackに送信せず、GitHubの書き込み権限は検証しません。現在のCSVにハッシュが含まれない場合は、Slackの履歴と照合します。コード更新が失敗した場合はCronを停止したまま、表示された更新前のコミットIDで上の手順を再実行します。
 
 ```bash
 /bin/bash "$HOME/etc-use-service-scraping/code/bin/etc-meisai" --check
@@ -62,9 +66,11 @@ XserverのSSHで作業します。正式運用は `/usr/bin/php8.5` とネイテ
 
 確認済み15列の見出しと並び順を持つCSVを対象とします。CSVの出力操作を画面上で特定できない場合は、取得失敗として記録します。
 
-新着がある場合はRuby版と同じ文面でSlackへ送信し、`HTTP 200` と `ok` を確認してから `before_hash.txt` を更新します。受領結果が不明ならハッシュを保持し、通知漏れを避けるため次回も同じ明細を通知対象にします。重複通知は起こり得ます。Slackが切り詰める長さの本文は送信前に失敗として記録し、ハッシュを進めません。通常運用でハッシュが取得範囲から外れた場合は、Ruby版と同じく取得範囲全体が通知対象になります。[SlackのWebhook](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/) · [Slackの本文上限](https://docs.slack.dev/changelog/2018-truncating-really-long-messages/)
+新着がある場合は従来と同じ宛先・文面で1通を送り、Slackの `HTTP 200` と `ok` を確認してから、GitHubに `Update before_hash` をコミットします。Slackの受領が不明な場合やGitHubに更新が反映されなかった場合は、次回に同じ明細が通知されることがあります。通常運用でハッシュが取得範囲から外れた場合は、取得範囲全体が通知対象になります。[GitHub Contents API](https://docs.github.com/en/rest/repos/contents#create-or-update-file-contents)
 
-`logs/YYYY-MM-DD.jsonl` に日本時間の開始日時、CSV取得・解析の成否、終了コード、安全な失敗理由、所要時間を記録します。日別ファイル内の全記録が90日を過ぎたら毎時実行時に削除します。取得失敗時はSlackへエラー通知を試み、異常終了します。ログファイルを開けない場合は通信前に停止します。成功時は標準出力が空です。定期実行が止まった場合やSlack自体に接続できない場合に備え、XserverのCron結果通知先を設定し、エラー出力が届くことを運用開始時に確認します。
+`logs/YYYY-MM-DD.jsonl` に日本時間の開始日時、CSV取得・解析の成否、終了コード、安全な失敗理由、所要時間を記録します。日別ファイル内の全記録が90日を過ぎたら毎時実行時に削除します。取得失敗時はSlackへエラー通知を試み、失敗時は非ゼロ終了します。ログファイルを開けない場合は通信前に停止します。成功時は標準出力が空です。
+
+GitHubの読み取り・更新に失敗した場合は、実行ログの `github` とHTTPステータスで確認します。更新が競合した場合は、GitHubのファイル履歴とSlackの通知履歴を照合してください。GitHubのファイル自体を誤って削除した場合は、履歴から最後に通知済みの版を `main` に戻します。
 
 ## 開発と依存の更新
 

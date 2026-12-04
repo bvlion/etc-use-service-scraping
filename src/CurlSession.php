@@ -28,12 +28,13 @@ final class CurlSession
     }
 
     /** @param list<string> $headers */
-    public function __invoke(string $url, ?string $body = null, array $headers = [], string $referer = ''): HttpResponse
+    public function __invoke(string $url, ?string $body = null, array $headers = [], string $referer = '', ?string $method = null): HttpResponse
     {
         curl_setopt_array($this->handle, [
             CURLOPT_URL => $url,
             CURLOPT_REFERER => $referer,
             CURLOPT_HTTPHEADER => $headers,
+            CURLOPT_CUSTOMREQUEST => $method,
         ]);
         if ($body === null) {
             curl_setopt($this->handle, CURLOPT_HTTPGET, true);
